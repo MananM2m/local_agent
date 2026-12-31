@@ -22,6 +22,7 @@ class Engine:
     def __init__(self):
         self.role = None
         self.proc = None
+        self.job = None
         self.lock = threading.RLock()
         self.stats = {}
         self.last = time.monotonic()
@@ -43,6 +44,9 @@ class Engine:
             if self.proc and self.proc.poll() is None:
                 self.proc.kill()
                 self.proc.wait(timeout=10)
+            if self.job:
+                self.job.Close()
+                self.job = None
             self.proc = self.role = None
 
     def idle(self, seconds=120):
@@ -114,6 +118,29 @@ class Engine:
                 stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
+        # A killed GUI or CLI must not strand a GPU process.
+        import win32job, win32api, win32con
+
+        try:
+            self.job = win32job.CreateJobObject(None, "mananbot-" + secrets.token_hex(16))
+            kind = win32job.JobObjectExtendedLimitInformation
+            info = win32job.QueryInformationJobObject(self.job, kind)
+            info["BasicLimitInformation"]["LimitFlags"] |= (
+                win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            )
+            win32job.SetInformationJobObject(self.job, kind, info)
+            child = win32api.OpenProcess(
+                win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE,
+                False,
+                self.proc.pid,
+            )
+            try:
+                win32job.AssignProcessToJobObject(self.job, child)
+            finally:
+                child.Close()
+        except Exception:
+            self.close()
+            raise
         self.ident = ident
         for _ in range(600):
             if self.proc.poll() is not None:
@@ -184,7 +211,7 @@ class Engine:
             ) as r:
                 if r.status_code != 200:
                     raise RuntimeError(r.text[:500])
-                for line in r.iter_lines(chunk_size=1):
+                for line in r.iter_lines(chunk_size=256):
                     if cancel and cancel.is_set():
                         raise InterruptedError()
                     if not line.startswith(b"data: ") or line.endswith(b"[DONE]"):

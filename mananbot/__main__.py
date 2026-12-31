@@ -82,6 +82,8 @@ def main():
     )
     cmd.add_argument("args", nargs="*")
     sub.add_parser("devices")
+    cmd = sub.add_parser("map", help="locate code by declaration or filename")
+    cmd.add_argument("query", nargs="?", default="")
     sub.add_parser(
         "download", help="explicitly resume downloads of pinned models and runtimes"
     )
@@ -122,6 +124,10 @@ def main():
         print(undo(root, args.id))
     elif name == "history":
         print(json.dumps(memory(root, clear=args.clear), indent=2))
+    elif name == "map":
+        from .index import outline
+
+        print(outline(root, args.query, limit=8000))
     elif name == "devices":
         from .devices import inventory
 

@@ -37,7 +37,12 @@ def denied(name):
     )
 
 
-def safe(root, name):
+def safe(root, name, *, allow_build=False):
+    def blocked(part):
+        return denied(part) and not (
+            allow_build and part.casefold() in {"build", "dist"}
+        )
+
     if (
         not isinstance(name, str)
         or not name
@@ -53,7 +58,7 @@ def safe(root, name):
         if (
             part == ".."
             or part.rstrip(" .") != part
-            or denied(part)
+            or blocked(part)
             or Path(part).is_reserved()
         ):
             raise PermissionError("Private or invalid path")
@@ -61,7 +66,7 @@ def safe(root, name):
         if p.is_symlink() or p.is_junction():
             raise PermissionError("No linked paths")
     if not p.resolve().is_relative_to(root) or any(
-        denied(part) for part in p.resolve().relative_to(root).parts
+        blocked(part) for part in p.resolve().relative_to(root).parts
     ):
         raise PermissionError("Outside project")
     return p
@@ -103,6 +108,7 @@ def memory(root, add=None, clear=False):
     with GUARD:
         if clear:
             file.unlink(missing_ok=True)
+            file.with_name("symbols.bin").unlink(missing_ok=True)
         data = json.loads(decrypt(file.read_bytes())) if file.is_file() else []
         if add:
             data.append(add)

@@ -330,7 +330,7 @@ class Panel:
         self.log.pack(fill="both", expand=True)
         display(
             self.log,
-            "Ready. Choose a project and describe a task.\n\nAuto routes work by complexity. Ask uses no tools.\nDesktop requires approval and expires after five minutes.\nCtrl+Alt+F8 stops desktop control.",
+            "Ready. Choose a project and describe a task.\n\nAuto routes work by complexity. Ask uses no tools.\nRestricted disables shell commands, PC control and device access.\nDesktop requires approval and expires after five minutes.\nCtrl+Alt+F8 stops desktop control.",
         )
         label(body, "NEW TASK", DIM, MONO).pack(fill="x", pady=(16, 8))
         self.prompt = area(body, height=4)
@@ -338,7 +338,17 @@ class Panel:
         self.prompt.bind("<Control-Return>", self.run)
         line = bar(body, pady=(14, 0))
         self.mode = select(
-            line, ["auto", "ask", "worker", "coder", "architect", "device", "desktop"]
+            line,
+            [
+                "auto",
+                "ask",
+                "restricted",
+                "worker",
+                "coder",
+                "architect",
+                "device",
+                "desktop",
+            ],
         )
         toggle(line, "Project memory", self.memory, self.remember)
         toggle(line, "Auto-apply edits", self.auto, self.edits)
