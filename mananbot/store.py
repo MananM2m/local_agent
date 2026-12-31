@@ -1,11 +1,11 @@
 """Explicit downloads only. Pin weights and binaries by SHA-256."""
 
 from pathlib import Path
-import os, hashlib, shutil, json, time, zipfile
+import hashlib, shutil, json, time, zipfile
 import requests
 
 ROOT = Path(__file__).resolve().parent.parent
-HOME = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "mananbot"
+HOME = ROOT / ".mananbot"
 CACHE = HOME / "models"
 TOOLS = ROOT / ".tools"
 CACHE.mkdir(parents=True, exist_ok=True)
@@ -37,12 +37,9 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def fetch(entry, dest=None):
-    sha, size = entry["sha"], entry["size"]
-    dest = dest or CACHE / (sha + Path(entry["file"]).suffix)
-    if dest.exists() and dest.stat().st_size == size and digest(dest) == sha:
-        return dest
+def reserve(dest, size):
     tmp = dest.with_suffix(".part")
+    remaining = max(0, size - (tmp.stat().st_size if tmp.exists() else 0))
     used = sum(
         f.stat().st_size
         for base in (HOME, TOOLS, ROOT / ".venv")
@@ -50,10 +47,19 @@ def fetch(entry, dest=None):
         if f.is_file()
     )
     if (
-        used + size > LIMIT
-        or shutil.disk_usage(dest.parent).free < size + 2_000_000_000
+        used + remaining > LIMIT
+        or shutil.disk_usage(dest.parent).free < remaining + 2_000_000_000
     ):
         raise RuntimeError("Insufficient space or 100 GB cap")
+
+
+def fetch(entry, dest=None):
+    sha, size = entry["sha"], entry["size"]
+    dest = dest or CACHE / (sha + Path(entry["file"]).suffix)
+    if dest.exists() and dest.stat().st_size == size and digest(dest) == sha:
+        return dest
+    tmp = dest.with_suffix(".part")
+    reserve(dest, size)
     url = entry.get(
         "url"
     ) or "https://huggingface.co/{repo}/resolve/{rev}/{file}".format(**entry)

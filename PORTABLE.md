@@ -1,0 +1,41 @@
+# Moving mananbot
+
+Close the application and any downloads, then copy the **whole local_agent folder** to a writable drive. Keep the dot folders. A Git clone alone does not include installed models, the Python runtime, or private state. Use NTFS or exFAT because several model files exceed 4 GB. A 64 GB or larger drive gives the current model set room to finish. Keep the path short, for example `E:\local_agent`.
+
+On a Windows x64 computer, double-click `mananbot.cmd` or open PowerShell in the folder.
+
+```powershell
+.\mananbot.cmd models list
+.\mananbot.cmd ask "Explain a stack in one sentence"
+.\mananbot.cmd gui
+```
+
+Use the bundled launcher. The development virtual environment's own executables can reference the original machine. The launcher uses a private interpreter and loads the installed packages by relative path.
+
+Run `.\mananbot.cmd download` **only when ready to go online**. It checks installed weights and resumes the partial downloads using the pinned manifest. The app can use completed models offline. Work requiring an unfinished model will fail until that model is installed. Use `.\mananbot.cmd models verify` to check the SHA-256 digests.
+
+| Directory | Contents |
+| --- | --- |
+| `.tools` | Bundled Python, CUDA inference runtime, SDXL runner, device utilities |
+| `.venv\Lib\site-packages` | Python dependencies, including FFmpeg |
+| `.mananbot\models` | Installed models and resumable partial downloads |
+| `.mananbot\profiles` | Account-specific encrypted project history and undo records |
+| `.mananbot` | Local model assignments, runtime logs and caches |
+| `extensions\vscode` | Optional extension source and locally packaged VSIX |
+
+Project history and undo records use Windows DPAPI and the project path. Expect a fresh history on a new account or path. Choose the project folder again on the new PC. External projects are not copied. Keep the drive private. Model assignments, temporary files and logs are not individually encrypted. Do not run from media that others can modify.
+
+Hardware drivers, Windows voices, VS Code and any external commands you request belong to the host. OS caches and tools can create their own files on the host. The optional extension must be installed per editor. The VS Code API integration was still in development when work paused. Actual performance and GPU compatibility depend on the target PC.
+
+## Rebuilding from the source repository
+
+On Windows x64, use a standalone Python 3.12 distribution with Tk. The prepared folder already includes it. To rebuild with uv installed, run these commands from a fresh checkout. This requires internet access.
+
+```powershell
+uv venv --managed-python --python 3.12
+uv pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts\bundle.py
+.\mananbot.cmd download
+```
+
+See [device setup](docs/devices.md) for the optional hardware tools. Do not commit the generated runtime or private data.

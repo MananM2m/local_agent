@@ -8,6 +8,7 @@ from .store import HOME
 SKIP = {
     ".git",
     ".tools",
+    ".mananbot",
     ".venv",
     ".ssh",
     ".aws",
@@ -72,8 +73,25 @@ def decrypt(raw):
     return win32crypt.CryptUnprotectData(raw, None, None, None, 1)[1]
 
 
+def profile():
+    # DPAPI-protected files stay separate across Windows installations.
+    import win32security, win32api
+
+    token = win32security.OpenProcessToken(
+        win32api.GetCurrentProcess(), win32security.TOKEN_QUERY
+    )
+    sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    folder = HOME / "profiles" / win32security.ConvertSidToStringSid(sid)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
 def state(root):
-    p = HOME / "projects" / hashlib.sha256(str(root).casefold().encode()).hexdigest()
+    p = (
+        profile()
+        / "projects"
+        / hashlib.sha256(str(root).casefold().encode()).hexdigest()
+    )
     p.mkdir(exist_ok=True, parents=True)
     return p
 

@@ -1,8 +1,8 @@
 """Per-user role bindings with immutable content-addressed versions."""
 
-import json, re, time
+import json, re, time, shutil
 from pathlib import Path
-from .store import HOME, ROOT, CACHE, fetch, resolve, digest, get
+from .store import HOME, ROOT, CACHE, fetch, resolve, digest, get, reserve
 
 PINNED = json.loads((ROOT / "models.json").read_text())
 DEFAULTS = {k: v for k, v in PINNED.items() if "repo" in v}
@@ -105,6 +105,18 @@ def command(action, *args):
             raise ValueError("Unsupported weights")
         if "local" not in e:
             fetch(e)
+        else:
+            src = Path(e.pop("local"))
+            dest = path(e)
+            if not dest.exists():
+                reserve(dest, e["size"])
+                temp = dest.with_suffix(".importing")
+                shutil.copyfile(src, temp)
+                if digest(temp) != e["sha"]:
+                    raise ValueError("Source changed during import")
+                temp.replace(dest)
+            elif digest(dest) != e["sha"]:
+                raise ValueError("Damaged model in cache")
         models[name] = e
         save(d)
         if action == "update":

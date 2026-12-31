@@ -13,3 +13,5 @@ node_modules/
 *.token
 dist/
 .ruff_cache/
+.mananbot/
+*.part
