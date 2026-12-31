@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from tkinter.scrolledtext import ScrolledText
 import psutil
-from .agent import Manager
+from .agent import Manager, Task
 from .store import ROOT
 from . import models, workspace, devices, memory as vault
 
@@ -294,12 +294,18 @@ class Panel:
         self.memory = tk.BooleanVar()
         self.auto = tk.BooleanVar()
         self.serving = tk.BooleanVar()
+        self.chat_available = False
         try:
+            vault.initialize()
             self.manager.remember = vault.enabled()
+            self.chat_available = True
         except vault.Locked:
             self.unlock_memory()
         except Exception as exc:
             messagebox.showerror("Project memory unavailable", str(exc), parent=win)
+        if self.chat_available:
+            self.restore_chats(project)
+            self.restore_chats(ROOT, True)
         self.memory.set(project in self.manager.remember)
         side = tk.Frame(win, bg=PANEL, width=252)
         side.pack(fill="y", side="left")
@@ -436,7 +442,7 @@ class Panel:
         self.prompt.bind("<Control-o>", self.attach)
         line = bar(body, pady=(10, 0))
         button(line, "Send   Ctrl ↵", self.run, True).pack(side="right")
-        memory_toggle = toggle(line, "Project memory", self.memory, self.remember)
+        memory_toggle = toggle(line, "Recall chats", self.memory, self.remember)
         self.auto_toggle = toggle(line, "Auto-apply edits", self.auto, self.edits)
         restricted_toggle = toggle(line, "Block shell, PC & devices", self.restricted)
         self.project_controls.extend(
@@ -444,6 +450,36 @@ class Panel:
         )
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         self.tick()
+
+    def restore_chats(self, root, maintenance=False):
+        for task in self.manager.tasks.copy().values():
+            if task.root == root and task.maintenance == maintenance:
+                self.manager.tasks.pop(task.id, None)
+        for record in vault.history(root, maintenance=maintenance):
+            if not isinstance(record.get("goal"), str) or not isinstance(
+                record.get("result"), str
+            ):
+                continue
+            status = record.get("status", "done")
+            if status not in FINAL:
+                continue
+            task = Task(
+                root,
+                record["goal"],
+                maintenance=maintenance,
+                status=status,
+                artifacts=record.get("artifacts", []),
+                result=record["result"],
+                attachments=tuple(record.get("attachments", ())),
+            )
+            task.log("Restored from encrypted chat history")
+            self.manager.tasks[task.id] = task
+        if maintenance:
+            self.manager.maintenance_history = [
+                (t.prompt[:600], t.result[:900])
+                for t in self.manager.tasks.values()
+                if t.maintenance and t.status == "done"
+            ][-4:]
 
     def in_context(self, task):
         return task.root == self.project and task.maintenance == self.maintenance
@@ -523,6 +559,8 @@ class Panel:
         for task in self.manager.tasks.copy().values():
             if task.maintenance:
                 self.manager.tasks.pop(task.id, None)
+        if self.chat_available:
+            vault.history(ROOT, clear=True, maintenance=True)
         self.manager.maintenance_history.clear()
         self.clear_files()
         self.prompt.delete("1.0", "end")
@@ -534,9 +572,9 @@ class Panel:
     def welcome(self):
         display(
             self.log,
-            "MANANBOT   /   MAINTENANCE\n\nAsk about mananbot's source code, debug a problem or propose changes to settings and permissions.\n\nReview each edit before it is applied. Restart mananbot after changing its source. Project memory and the VS Code API are off here."
+            "MANANBOT   /   MAINTENANCE\n\nAsk about mananbot's source code, debug a problem or propose changes to settings and permissions.\n\nReview each edit before it is applied. Restart mananbot after changing its source. This chat is saved separately. The VS Code API is off here."
             if self.maintenance
-            else "MANANBOT\n\nDescribe your task below. You can attach files from the open project.\n\nI’ll choose the right tools, review the result and request revisions when needed. Open Activity to see the steps.\n\nDesktop access requires approval. Press Ctrl+Alt+F8 to disarm it.",
+            else "MANANBOT\n\nDescribe your task below. You can attach files from the open project.\n\nChats save locally. Enable Recall chats to reuse past answers.\n\nI’ll choose the right tools, review the result and request revisions when needed. Open Activity to see the steps.\n\nDesktop access requires approval. Press Ctrl+Alt+F8 to disarm it.",
         )
 
         self.log.tag_add("speaker", "1.0", "1.end")
@@ -662,6 +700,8 @@ class Panel:
                 "Stop or finish pending tasks before switching projects.",
                 parent=self.win,
             )
+        if self.chat_available:
+            self.restore_chats(p)
         self.project = p
         self.manager.roots = {p}
         self.title["text"] = p.name
@@ -716,12 +756,17 @@ class Panel:
             prompt = self.prompt.get("1.0", "end").strip()
             if self.maintenance:
                 self.latest = self.manager.submit(
-                    ROOT, prompt, maintenance=True, attachments=list(self.attachments)
+                    ROOT,
+                    prompt,
+                    maintenance=True,
+                    save_chat=self.chat_available,
+                    attachments=list(self.attachments),
                 )
             else:
                 self.latest = self.manager.submit(
                     self.project,
                     prompt,
+                    save_chat=self.chat_available,
                     restricted=self.restricted.get(),
                     attachments=list(self.attachments),
                     auto=self.auto.get(),
@@ -785,6 +830,7 @@ class Panel:
             return False
         try:
             vault.unlock(code)
+            self.chat_available = True
             self.manager.remember = vault.enabled()
             return True
         except Exception as exc:
@@ -800,6 +846,9 @@ class Panel:
         except vault.Locked:
             if self.unlock_memory():
                 self.memory.set(p in self.manager.remember)
+                self.restore_chats(p)
+                self.restore_chats(ROOT, True)
+                self.refresh_tasks()
                 self.history()
             return
         except Exception as exc:
@@ -823,6 +872,10 @@ class Panel:
                 parent=w,
             ):
                 workspace.memory(p, clear=True)
+                self.restore_chats(p)
+                self.latest = self.revision = self.taskrev = None
+                self.welcome()
+                self.refresh_tasks()
                 w.destroy()
 
         def show_key():
@@ -879,7 +932,7 @@ class Panel:
         button(
             row, "Change passphrase" if protected else "Set passphrase", change_phrase
         ).pack(side="right")
-        if not protected and entries:
+        if not protected and vault.location().exists():
             button(row, "Show transfer key", show_key).pack(side="right", padx=8)
         choices = [key for key in entries if key != vault.identifier(p)]
         if choices:
@@ -906,6 +959,8 @@ class Panel:
                     return
                 try:
                     vault.relink(choices[options.current()], p)
+                    self.restore_chats(p)
+                    self.refresh_tasks()
                     self.manager.remember = vault.enabled()
                     self.memory.set(p in self.manager.remember)
                 except Exception as exc:

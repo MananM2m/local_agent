@@ -113,7 +113,7 @@ def memory(root, add=None, clear=False):
 
 def rank(root, query):
     words = set(re.findall(r"[\w-]{3,}", query.lower()))
-    pairs = memory(root)
+    pairs = [record for record in memory(root) if record.get("recall", True)]
     hits = sorted(
         enumerate(pairs),
         key=lambda p: (

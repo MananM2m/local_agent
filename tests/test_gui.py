@@ -115,6 +115,7 @@ def test_attachment_selection(panel, tmp_path):
         send.assert_called_once_with(
             tmp_path,
             "Describe this image",
+            save_chat=True,
             restricted=True,
             auto=True,
             attachments=["drawing.png"],
@@ -224,7 +225,11 @@ def test_maintenance_is_separate_and_restores_drafts(panel, tmp_path):
     with patch.object(panel.manager, "submit", return_value=t) as submit:
         panel.run()
         submit.assert_called_once_with(
-            gui.ROOT, "debug the app", maintenance=True, attachments=["mananbot/gui.py"]
+            gui.ROOT,
+            "debug the app",
+            maintenance=True,
+            save_chat=True,
+            attachments=["mananbot/gui.py"],
         )
 
 
@@ -383,3 +388,65 @@ def test_set_private_passphrase_from_history(panel, tmp_path):
     )
     assert info.called and gui.vault.has_passphrase()
     assert not dialog.winfo_exists()
+
+
+def test_sidebar_restart_and_deleted_memory(application, tmp_path, monkeypatch):
+    import time
+    from mananbot.agent import Supervisor
+
+    monkeypatch.setattr(gui.workspace, "HOME", tmp_path / "private")
+    monkeypatch.setattr(Supervisor, "run", lambda self: "Saved reply " + self.t.prompt)
+
+    def launch():
+        win = tk.Toplevel(application)
+        win.withdraw()
+        return gui.Panel(win, tmp_path)
+
+    def send(view, prompt):
+        view.prompt.insert("1.0", prompt)
+        view.run()
+        for _ in range(200):
+            if view.latest.status == "done":
+                break
+            time.sleep(0.01)
+        assert view.latest.status == "done"
+
+    file = gui.vault.location()
+    view = launch()
+    try:
+        assert file.is_file() and not view.memory.get()
+        send(view, "project message")
+        change_tab(view, 1)
+        send(view, "maintenance message")
+    finally:
+        view.close()
+    view = launch()
+    try:
+        assert (
+            len(view.taskkeys) == 1
+            and view.latest.result == "Saved reply project message"
+        )
+        assert not gui.workspace.rank(tmp_path, "message")
+        change_tab(view, 1)
+        assert (
+            len(view.taskkeys) == 1
+            and view.latest.result == "Saved reply maintenance message"
+        )
+    finally:
+        view.close()
+    file.unlink()
+    view = launch()
+    try:
+        assert (
+            file.is_file()
+            and not view.taskkeys
+            and not view.manager.maintenance_history
+        )
+        send(view, "fresh")
+    finally:
+        view.close()
+    view = launch()
+    try:
+        assert [t.prompt for t in view.taskkeys] == ["fresh"]
+    finally:
+        view.close()

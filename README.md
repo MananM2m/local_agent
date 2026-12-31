@@ -30,20 +30,20 @@ The front agent estimates depth and reasoning from 1 to 5 and predicts the outpu
 
 The default limit is three attempts including the first draft. A rejected result gets specific feedback. After a shell command, device action or desktop session, failed review stops the task to avoid replaying side effects. Project edits are applied as you approve them and may remain after a failed review. Media stays in temporary storage until review succeeds. Review uses bounded excerpts, syntax checks on edited Python files and descriptions from the vision or audio model. It can miss mistakes.
 
-For an unfamiliar task check **Block shell, PC & devices** and leave **Auto-apply edits** off. **Project memory** saves completed conversations and caches a symbol map for that folder. **Project history** can clear both. Switching folders resets edit permissions and stops the editor API. Stop or finish active tasks first.
+For an unfamiliar task check **Block shell, PC & devices** and leave **Auto-apply edits** off. The sidebar saves GUI chats automatically. Enable **Recall chats** to let the model reuse successful exchanges saved while enabled and cache a symbol map for that folder. **Project history** can clear both. Switching folders resets edit permissions and stops the editor API. Stop or finish active tasks first.
 
 **Press Ctrl+Alt+F8 to disarm desktop control.** Desktop control can operate signed-in applications and terminals. Keep it supervised. [Desktop controls and limits](docs/desktop.md)
 
 ## Move or reset shared memory
 
-The single file `.mananbot\memory.mbot` contains every saved project conversation, project memory toggle and cached symbol map. Each project sees its own entries. It holds up to the most recent 100 completed exchanges per project. A new installation starts without saved memory. Enable **Project memory** for the folders you want remembered.
+The single file `.mananbot\memory.mbot` contains every saved project conversation, project memory toggle and cached symbol map. Each project sees its own entries. It holds up to the most recent 100 finished chats per project and a separate 100 maintenance chats. Opening the GUI creates an empty encrypted file if missing, including after a reset.
 
 - **Reset everything saved** by closing mananbot and deleting that file. You can also move it somewhere private to keep a backup.
 - **Transfer** by closing both apps and moving the file into the other installation's `.mananbot` directory. Save any existing destination file separately first. Files replace one another without merging.
 - **Change Windows account or PC** by choosing **Project history → Set passphrase** on the original PC before moving. The current account unlocks automatically. Enter the passphrase once on the new account. Until you choose a passphrase, use **Show transfer key** to obtain the generated key. Keep it private.
 - **If a project moved**, open its new folder, open **Project history**, choose the old entry and select **Relink moved project**. The installation's own project follows the file automatically.
 
-The maintenance conversation and active task list are session-only. Restarting clears them. Generated files, source edits, permissions, models, logs and local undo checkpoints are separate. [Transfer and recovery details](PORTABLE.md)
+The sidebar restores saved prompts and replies on startup. Running tasks and detailed activity logs do not resume. Generated files, source edits, permissions, models, logs and local undo checkpoints are separate. [Transfer and recovery details](PORTABLE.md)
 
 ## Maintain mananbot
 

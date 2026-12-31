@@ -154,7 +154,10 @@ def validate(data):
     if not isinstance(data, dict):
         raise ValueError("Invalid memory file")
     for key, entry in data.items():
-        if not re.fullmatch("installation|[a-f0-9]{64}", key) or type(entry) != dict:
+        if (
+            not re.fullmatch("installation|maintenance|[a-f0-9]{64}", key)
+            or type(entry) != dict
+        ):
             raise ValueError("Invalid project identity")
         if (
             set(entry) != set(blank())
@@ -243,10 +246,16 @@ def store(write=False):
         if write:
             if read_bytes() != raw:
                 raise RuntimeError("Memory changed during update")
-            if data or (secret and secret[1]):
+            if data or secret:
                 save(encode(data, secret))
             elif raw is not None:
                 location().unlink()
+
+
+def initialize():
+    with guard():
+        if read_bytes() is None:
+            save(encode({}, None))
 
 
 def enabled():
@@ -268,15 +277,15 @@ def opt_in(root, value):
             data[identifier(root)]["enabled"] = False
 
 
-def history(root, add=None, clear=False):
+def history(root, add=None, clear=False, *, maintenance=False):
     with store(write=clear or add is not None) as data:
-        key = identifier(root)
+        key = "maintenance" if maintenance else identifier(root)
         if clear:
             old = data.pop(key, None)
             if old and old["enabled"]:
                 project(data, root)["enabled"] = True
         if add is not None:
-            entry = project(data, root)
+            entry = data.setdefault(key, blank(root))
             entry["history"] = (entry["history"] + [add])[-100:]
         return data.get(key, blank())["history"]
 
@@ -293,12 +302,13 @@ def catalog():
         return {
             k: dict(path=v["path"], enabled=v["enabled"], entries=len(v["history"]))
             for k, v in data.items()
+            if k != "maintenance"
         }
 
 
 def relink(key, root):
     with store(write=True) as data:
-        if key not in data:
+        if key == "maintenance" or key not in data:
             raise ValueError("Unknown project identity")
         target = identifier(root)
         if key == target:

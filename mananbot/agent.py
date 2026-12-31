@@ -22,6 +22,7 @@ class Task:
     memory: bool = False
     auto: bool = False
     attachments: tuple[str, ...] = ()
+    save_chat: bool = False
     maintenance: bool = False
     rights: dict = field(default_factory=access.defaults)
     phase: str = "Queued"
@@ -113,6 +114,7 @@ class Manager:
         auto=False,
         attachments=(),
         maintenance=False,
+        save_chat=False,
         max_steps=10,
         seconds=0,
         token_budget=80000,
@@ -145,6 +147,7 @@ class Manager:
             auto,
             names,
             maintenance=maintenance,
+            save_chat=save_chat,
             max_steps=max_steps,
             token_budget=token_budget,
             deadline=time.monotonic() + seconds if seconds else 0,
@@ -192,13 +195,13 @@ class Manager:
                     self.maintenance_history = (
                         self.maintenance_history + [(t.prompt[:600], t.result[:900])]
                     )[-4:]
-                if t.memory:
+                if t.memory and not t.save_chat:
                     ws.memory(
                         t.root, dict(goal=t.prompt[:1400], result=t.result[:2200])
                     )
-                t.status = "done"
+                outcome = "done"
             except InterruptedError:
-                t.status = "cancelled"
+                outcome = "cancelled"
             except Exception as exc:
                 t.result = f"{type(exc).__name__}: {exc}"
                 if t.edits:
@@ -207,9 +210,28 @@ class Manager:
                         + ", ".join(t.edits)
                         + ". Review the undo IDs in the log."
                     )
-                t.status = "failed"
+                outcome = "failed"
             finally:
                 self.desktop.disarm()
+                if t.save_chat:
+                    from . import memory as vault
+
+                    try:
+                        vault.history(
+                            t.root,
+                            dict(
+                                goal=t.prompt,
+                                result=t.result,
+                                status=outcome,
+                                recall=t.memory and outcome == "done",
+                                attachments=list(t.attachments),
+                                artifacts=t.artifacts,
+                            ),
+                            maintenance=t.maintenance,
+                        )
+                    except Exception as exc:
+                        t.result += "\n\nChat could not be saved: " + str(exc)
+                t.status = outcome
                 t.log(t.status + " | " + str(t.tokens) + " tokens")
 
     def maintenance_context(self):

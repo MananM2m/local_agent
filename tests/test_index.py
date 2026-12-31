@@ -22,7 +22,10 @@ def test_project_map(tmp_path, monkeypatch):
     target.write_text("fn handle_disconnect() {}")
     assert "handle_disconnect:1" in index.outline(root, persist=True)
     workspace.memory(root, clear=True)
-    assert not file.exists()
+    assert file.exists()
+    from mananbot import memory
+
+    assert not memory.symbols(root)
     stop = threading.Event()
     stop.set()
     with pytest.raises(InterruptedError):
