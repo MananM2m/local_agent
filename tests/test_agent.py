@@ -121,7 +121,7 @@ def test_memory(tmp_path, monkeypatch):
     monkeypatch.setattr(ws, "HOME", tmp_path)
     ws.memory(tmp_path, {"test": "private content"})
     assert "private content" in ws.rank(tmp_path, "content")
-    assert b"private content" not in (ws.state(tmp_path) / "history.bin").read_bytes()
+    assert b"private content" not in (ws.HOME / "memory.mbot").read_bytes()
     assert not ws.memory(tmp_path / "different")
     assert not ws.memory(tmp_path, clear=True)
 

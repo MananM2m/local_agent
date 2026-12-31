@@ -34,6 +34,17 @@ For an unfamiliar task check **Block shell, PC & devices** and leave **Auto-appl
 
 **Press Ctrl+Alt+F8 to disarm desktop control.** Desktop control can operate signed-in applications and terminals. Keep it supervised. [Desktop controls and limits](docs/desktop.md)
 
+## Move or reset shared memory
+
+The single file `.mananbot\memory.mbot` contains every saved project conversation, project memory toggle and cached symbol map. Each project sees its own entries. It holds up to the most recent 100 completed exchanges per project. A new installation starts without saved memory. Enable **Project memory** for the folders you want remembered.
+
+- **Reset everything saved** by closing mananbot and deleting that file. You can also move it somewhere private to keep a backup.
+- **Transfer** by closing both apps and moving the file into the other installation's `.mananbot` directory. Save any existing destination file separately first. Files replace one another without merging.
+- **Change Windows account or PC** by first recording **Project history → Show transfer key** on the original PC. The new account prompts for this key once. Store it separately. Anyone with both the file and key can read your saved projects.
+- **If a project moved**, open its new folder, open **Project history**, choose the old entry and select **Relink moved project**. The installation's own project follows the file automatically.
+
+The maintenance conversation and active task list are session-only. Restarting clears them. Generated files, source edits, permissions, models, logs and local undo checkpoints are separate. [Transfer and recovery details](PORTABLE.md)
+
 ## Maintain mananbot
 
 Open **Maintain mananbot** to work on this installation. The same front agent routes your requests to a worker that can read, search and edit mananbot's own files. Try these requests.
@@ -140,7 +151,7 @@ Headless API mode is available via `.\mananbot.cmd --root C:\dev\widget serve`. 
 - Use a standard Windows user and trusted workspaces. Local models can misunderstand instructions and report success incorrectly. An agent is not an OS sandbox.
 - Inference uses loopback, no cloud model fallback and no application telemetry. Explicit setup and updates access the internet. Approved shell commands, drivers, ADB and desktop applications can communicate externally or read outside the workspace. For strict isolation, use a disconnected environment.
 - The editor token and installed binaries must be protected from other local processes. Anyone with access to the token can submit work and read API-created tasks. Never share the runtime folder publicly.
-- Project history, cached symbols and edit checkpoints use Windows DPAPI. The project path and Windows identity affect recovery. Logs, worktrees, generated files and model assignments can contain plaintext. A private GitHub repository still sends committed files to GitHub. Runtime data is ignored by Git.
+- The memory file is encrypted and its automatic unlock key is protected by Windows DPAPI. Edit checkpoints use account-specific DPAPI protection. Logs, worktrees, generated files and model assignments can contain plaintext. A private GitHub repository still sends committed files to GitHub. Runtime data is ignored by Git.
 - Review content from files, device responses and generated code before authorizing commands. The tool layer rejects private and linked paths for normal file operations. An approved shell or desktop session has much broader capabilities.
 
 ## Fresh checkout and tests

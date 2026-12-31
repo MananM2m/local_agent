@@ -32,7 +32,9 @@ def denied(name):
     return (
         n in SKIP
         or n.startswith((".env", "id_rsa", "id_ed25519"))
-        or n.endswith((".pem", ".kdbx", ".pfx", ".key", ".token", ".p12"))
+        or n.endswith(
+            (".mbot", ".mbot.tmp", ".pem", ".kdbx", ".pfx", ".key", ".token", ".p12")
+        )
         or n in ("credentials", "credentials.json", "secrets.json", ".npmrc", ".netrc")
     )
 
@@ -104,18 +106,9 @@ def state(root):
 
 
 def memory(root, add=None, clear=False):
-    file = state(root) / "history.bin"
-    with GUARD:
-        if clear:
-            file.unlink(missing_ok=True)
-            file.with_name("symbols.bin").unlink(missing_ok=True)
-        data = json.loads(decrypt(file.read_bytes())) if file.is_file() else []
-        if add:
-            data.append(add)
-            tmp = file.with_suffix(".tmp")
-            tmp.write_bytes(protect(json.dumps(data[-100:]).encode()))
-            tmp.replace(file)
-        return data
+    from .memory import history
+
+    return history(root, add, clear)
 
 
 def rank(root, query):

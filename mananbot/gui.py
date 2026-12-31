@@ -12,7 +12,7 @@ from tkinter.scrolledtext import ScrolledText
 import psutil
 from .agent import Manager
 from .store import ROOT
-from . import models, workspace, devices
+from . import models, workspace, devices, memory as vault
 
 BG = "#10141c"
 PANEL = "#171e29"
@@ -294,15 +294,12 @@ class Panel:
         self.memory = tk.BooleanVar()
         self.auto = tk.BooleanVar()
         self.serving = tk.BooleanVar()
-        self.saved = workspace.profile() / "memory-projects.bin"
-        if self.saved.exists():
-            try:
-                self.manager.remember = {
-                    Path(x)
-                    for x in json.loads(workspace.decrypt(self.saved.read_bytes()))
-                }
-            except Exception as exc:
-                messagebox.showerror("Project memory unavailable", str(exc), parent=win)
+        try:
+            self.manager.remember = vault.enabled()
+        except vault.Locked:
+            self.unlock_memory()
+        except Exception as exc:
+            messagebox.showerror("Project memory unavailable", str(exc), parent=win)
         self.memory.set(project in self.manager.remember)
         side = tk.Frame(win, bg=PANEL, width=252)
         side.pack(fill="y", side="left")
@@ -687,18 +684,12 @@ class Panel:
     def remember(self):
         if self.maintenance:
             return
-        group = self.manager.remember.copy()
-        (group.add if self.memory.get() else group.discard)(self.project)
         try:
-            tmp = self.saved.with_suffix(".tmp")
-            tmp.write_bytes(
-                workspace.protect(json.dumps([str(p) for p in group]).encode())
-            )
-            tmp.replace(self.saved)
+            vault.opt_in(self.project, self.memory.get())
+            self.manager.remember = vault.enabled()
         except Exception as exc:
             self.memory.set(self.project in self.manager.remember)
             return messagebox.showerror("Project memory", str(exc), parent=self.win)
-        self.manager.remember = group
         if not self.memory.get():
             for t in self.manager.tasks.copy().values():
                 if self.in_context(t) and t.status not in FINAL:
@@ -781,25 +772,111 @@ class Panel:
         box.pack(fill="both", expand=True, padx=16, pady=(0, 14))
         return w, box
 
+    def unlock_memory(self):
+        code = simpledialog.askstring(
+            "Unlock memory",
+            "Enter the transfer key shown in Project history on the original PC. Cancel to continue without memory.",
+            show="*",
+            parent=self.win,
+        )
+        if not code:
+            return False
+        try:
+            vault.unlock(code)
+            self.manager.remember = vault.enabled()
+            return True
+        except Exception as exc:
+            messagebox.showerror("Cannot unlock memory", str(exc), parent=self.win)
+            return False
+
     def history(self):
         if self.maintenance:
             return
         p = self.project
+        try:
+            entries = vault.catalog()
+        except vault.Locked:
+            if self.unlock_memory():
+                self.memory.set(p in self.manager.remember)
+                self.history()
+            return
+        except Exception as exc:
+            return messagebox.showerror("Memory unavailable", str(exc), parent=self.win)
         w, box = self.popup("Project memory • " + p.name)
         display(
             box,
             "\n\n".join(x["goal"] + "\n" + x["result"] for x in workspace.memory(p))
-            or "No saved history.",
+            or "No saved history for this folder.",
         )
+        label(w, str(vault.location()), DIM).pack(pady=3)
 
         def clear():
+            if self.busy():
+                return messagebox.showinfo(
+                    "Active tasks", "Stop active tasks first.", parent=w
+                )
             if messagebox.askyesno(
-                "Clear history", "Delete this project’s saved conversations?", parent=w
+                "Clear history",
+                "Delete this project’s saved conversations and symbol map?",
+                parent=w,
             ):
                 workspace.memory(p, clear=True)
                 w.destroy()
 
-        button(w, "Clear history", clear).pack(pady=10)
+        def show_key():
+            if not messagebox.askyesno(
+                "Private transfer key",
+                "Anyone with this key and the file can read all saved projects. Show the key?",
+                parent=w,
+            ):
+                return
+            try:
+                code = vault.transfer_key()
+            except Exception as exc:
+                return messagebox.showerror("Transfer key", str(exc), parent=w)
+            _, text = self.popup("Transfer key • Keep private")
+            display(
+                text,
+                "Keep this key separate from memory.mbot. Close both apps before moving the file. Enter this key when prompted on a new Windows account.\n\n"
+                + code,
+            )
+
+        row = bar(w, padx=12, pady=8)
+        button(row, "Clear history", clear).pack(side="left")
+        button(row, "Show transfer key", show_key).pack(side="right")
+        choices = [key for key in entries if key != vault.identifier(p)]
+        if choices:
+            line = bar(w, padx=12, pady=8)
+            options = select(
+                line,
+                [
+                    f"{entries[k]['entries']} chats · {entries[k]['path'] or k[:12]}"
+                    for k in choices
+                ],
+                44,
+            )
+
+            def link():
+                if self.busy():
+                    return messagebox.showinfo(
+                        "Active tasks", "Stop active tasks first.", parent=w
+                    )
+                if not messagebox.askyesno(
+                    "Moved project",
+                    f"Reassign the selected history to {p}? Only do this for the same project in a new location.",
+                    parent=w,
+                ):
+                    return
+                try:
+                    vault.relink(choices[options.current()], p)
+                    self.manager.remember = vault.enabled()
+                    self.memory.set(p in self.manager.remember)
+                except Exception as exc:
+                    return messagebox.showerror("Cannot relink", str(exc), parent=w)
+                w.destroy()
+                self.history()
+
+            button(line, "Relink moved project", link).pack(side="right")
 
     def inventory(self):
         w, box = self.popup("USB and serial devices")

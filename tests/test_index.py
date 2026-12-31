@@ -14,7 +14,7 @@ def test_project_map(tmp_path, monkeypatch):
     assert not workspace.HOME.exists()
     result = index.outline(root, "usb", persist=True)
     assert ".env" not in result
-    file = workspace.state(root) / "symbols.bin"
+    file = workspace.HOME / "memory.mbot"
     assert b"detect_usb" not in file.read_bytes()
     with monkeypatch.context() as m:
         m.setattr(index, "symbols", lambda p: pytest.fail("Unchanged file reread"))

@@ -16,3 +16,5 @@ dist/
 .mananbot/
 *.part
 /output/
+*.mbot
+*.mbot.tmp

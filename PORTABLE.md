@@ -19,11 +19,31 @@ Run `.\mananbot.cmd download` **only when ready to go online**. It checks instal
 | `.tools` | Bundled Python, CUDA inference runtime, SDXL runner, device utilities |
 | `.venv\Lib\site-packages` | Python dependencies, including FFmpeg |
 | `.mananbot\models` | Installed models and resumable partial downloads |
-| `.mananbot\profiles` | Account-specific encrypted project history and undo records |
+| `.mananbot\memory.mbot` | Encrypted, portable project histories, memory preferences and symbol maps |
+| `.mananbot\profiles` | Local encrypted undo checkpoints |
 | `.mananbot` | Local model assignments, runtime logs and caches |
 | `extensions\vscode` | Optional extension source and locally packaged VSIX |
 
-Project history and undo records use Windows DPAPI and the project path. Expect a fresh history on a new account or path. Choose the project folder again on the new PC. External projects are not copied. Keep the drive private. Model assignments, temporary files and logs are not individually encrypted. Do not run from media that others can modify.
+## Moving memory alone
+
+Before moving to another Windows account or PC, open **Project history → Show transfer key** on the original PC. Keep the transfer key private and separate. Close both copies of mananbot, including CLI jobs and editor servers. Move only `.mananbot\memory.mbot` to the same relative location in the other installation. Back up any existing destination file first. Open the destination app. The original Windows account can unlock automatically. On a new account, enter the key once to enable automatic unlock there. Without the key or access to the original account, encrypted memories cannot be recovered. For a fresh start, close the app and remove the file. This does not erase other copies or backups.
+
+The file stores all opted-in project histories and symbol caches together. The installation folder follows the file. For a relocated external project, open its new folder, then select its old entry under **Project history → Relink moved project**. Relinking rebuilds the symbol map and refuses to overwrite another project's memory. Turning off memory pauses retrieval and updates. **Clear history** clears one project and keeps its opt-in setting.
+
+CLI equivalents are available in the installation folder. Never paste the transfer key into a chat or store it in a shell command.
+
+```powershell
+.\mananbot.cmd history --list
+.\mananbot.cmd history --transfer-key
+.\mananbot.cmd history --unlock
+.\mananbot.cmd --root D:\dev\widget history --relink PROJECT_ID
+```
+
+For an older checkout with separate account-bound history files, run `.\mananbot.cmd history --migrate` once on the original account while other instances are closed. Conversion verifies the new file before removing old history files and refuses to replace an existing memory file. Migration is explicit so removing the file cannot resurrect old history. Earlier projects with no recorded path can be relinked by ID.
+
+## Other local data
+
+Undo records use Windows DPAPI and the original project path. External projects are not copied. Keep the drive private. Model assignments, temporary files and logs are not individually encrypted. Do not run from media that others can modify.
 
 Hardware drivers, Windows voices, VS Code and any external commands you request belong to the host. OS caches and tools can create their own files on the host. The optional extension must be installed per editor. Run **mananbot: Choose Installation Folder** after moving the folder and enable the API for your selected project. Actual performance and GPU compatibility depend on the target PC.
 

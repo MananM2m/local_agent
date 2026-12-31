@@ -92,7 +92,13 @@ def main():
         "download", help="explicitly resume downloads of pinned models and runtimes"
     )
     cmd = sub.add_parser("history")
-    cmd.add_argument("--clear", action="store_true")
+    history_options = cmd.add_mutually_exclusive_group()
+    history_options.add_argument("--clear", action="store_true")
+    history_options.add_argument("--list", action="store_true")
+    history_options.add_argument("--relink", metavar="PROJECT_ID")
+    history_options.add_argument("--migrate", action="store_true")
+    history_options.add_argument("--transfer-key", action="store_true")
+    history_options.add_argument("--unlock", action="store_true")
     cmd = sub.add_parser("undo")
     cmd.add_argument("id")
     args = cli.parse_args()
@@ -115,7 +121,22 @@ def main():
     elif name == "undo":
         print(undo(root, args.id))
     elif name == "history":
-        print(json.dumps(memory(root, clear=args.clear), indent=2))
+        from . import memory as vault
+
+        if args.migrate:
+            print("Migrated", vault.migrate(), "projects to", vault.location())
+        elif args.list:
+            print(json.dumps(vault.catalog(), indent=2))
+        elif args.relink:
+            vault.relink(args.relink, root)
+        elif args.transfer_key:
+            print(vault.transfer_key())
+        elif args.unlock:
+            from getpass import getpass
+
+            vault.unlock(getpass("Memory transfer key: "))
+        else:
+            print(json.dumps(memory(root, clear=args.clear), indent=2))
     elif name == "map":
         from .index import outline
 

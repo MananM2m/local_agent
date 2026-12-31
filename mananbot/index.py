@@ -1,6 +1,6 @@
 """Bounded project map for planning and symbol lookups, using no inference."""
 
-import json
+from . import memory
 import re
 import time
 from pathlib import Path
@@ -33,8 +33,7 @@ def symbols(p):
 
 def outline(root: Path, query="", *, persist=False, cancel=None, limit=3500):
     """Re-use a declaration list only for unchanged files in an opted-in project."""
-    file = ws.state(root) / "symbols.bin" if persist else None
-    prev = json.loads(ws.decrypt(file.read_bytes())) if file and file.exists() else {}
+    prev = memory.symbols(root) if persist else {}
     index = {}
     results = []
     words = set(WORDS.findall(query.lower())) - STOP
@@ -75,9 +74,6 @@ def outline(root: Path, query="", *, persist=False, cancel=None, limit=3500):
         )
         text = ", ".join(f"{name}:{line}" for _, name, line in scores[:8])
         results.append((-score, rel.count("/"), rel + ("  " + text if text else "")))
-    if file and index != prev:
-        with ws.GUARD:
-            tmp = file.with_suffix(".tmp")
-            tmp.write_bytes(ws.protect(json.dumps(index).encode()))
-            tmp.replace(file)
+    if persist and index != prev:
+        memory.symbols(root, index)
     return "\n".join(item[2] for item in sorted(results))[:limit]

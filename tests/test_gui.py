@@ -336,3 +336,27 @@ def test_clear_maintenance_keeps_project_and_draft(panel, tmp_path, monkeypatch)
     assert list(panel.manager.tasks) == [normal.id]
     change_tab(panel, 0)
     assert panel.prompt.get("1.0", "end-1c") == "unsent project draft"
+
+
+def test_memory_gui_after_transfer(panel, tmp_path, monkeypatch):
+    vault = gui.vault
+    original = tmp_path / "original"
+    gui.workspace.memory(original, {"goal": "test question", "result": "retained"})
+    vault.opt_in(original, True)
+    key = vault.transfer_key()
+    with patch.object(gui.simpledialog, "askstring", return_value=key):
+        assert panel.unlock_memory()
+    assert original in panel.manager.remember
+    panel.history()
+    dialog = next(w for w in panel.win.winfo_children() if isinstance(w, tk.Toplevel))
+    link = next(
+        btn
+        for frame in dialog.winfo_children()
+        for btn in frame.winfo_children()
+        if isinstance(btn, tk.Button) and btn["text"] == "Relink moved project"
+    )
+    with patch.object(gui.messagebox, "askyesno", return_value=True):
+        link.invoke()
+    assert panel.memory.get() and tmp_path in panel.manager.remember
+    assert gui.workspace.memory(tmp_path)[0]["result"] == "retained"
+    assert not gui.workspace.memory(original)
