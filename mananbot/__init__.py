@@ -1,0 +1,1 @@
+"""mananbot local developer assistant."""

@@ -1,0 +1,15 @@
+.tools/
+.venv/
+__pycache__/
+*.pyc
+*.log
+.env*
+*.gguf
+*.safetensors
+.pytest_cache/
+*.vsix
+node_modules/
+*.sqlite*
+*.token
+dist/
+.ruff_cache/
