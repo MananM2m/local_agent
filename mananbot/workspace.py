@@ -60,7 +60,9 @@ def safe(root, name):
         p = p / part
         if p.is_symlink() or p.is_junction():
             raise PermissionError("No linked paths")
-    if not p.resolve().is_relative_to(root):
+    if not p.resolve().is_relative_to(root) or any(
+        denied(part) for part in p.resolve().relative_to(root).parts
+    ):
         raise PermissionError("Outside project")
     return p
 
@@ -134,15 +136,22 @@ def listing(root):
             and not (Path(base) / x).is_symlink()
         ]
         for f in files:
-            if not denied(f) and not (Path(base) / f).is_symlink():
+            if (
+                not denied(f)
+                and not (Path(base) / f).is_symlink()
+                and not (Path(base) / f).is_junction()
+            ):
                 yield (Path(base) / f).relative_to(root).as_posix()
 
 
-def read(root, path, start=1, count=160):
+def read(root, path, start=1, count=160, *, revisions=None):
     p = safe(root, path)
     if p.stat().st_size > 2_000_000:
         raise ValueError("File too large")
-    lines = p.read_text(encoding="utf-8-sig").splitlines(True)
+    raw = p.read_bytes()
+    lines = raw.decode("utf-8-sig").replace("\r\n", "\n").splitlines(True)
+    if revisions is not None:
+        revisions[p] = hashlib.sha256(raw).digest()
     n = max(0, int(start) - 1)
     return "".join(lines[n : n + min(int(count), 300)])[:8000]
 
@@ -173,17 +182,48 @@ def search(root, query="", names=False):
     return "\n".join(out)[:6500]
 
 
-def replace(root, path, content, approve, old=None):
+def replace(root, path, content, approve, old=None, *, revisions=None, append=False):
     p = safe(root, path)
     if p.exists() and p.stat().st_size > 2_000_000:
         raise ValueError("File too large")
     before = p.read_bytes() if p.exists() else None
+    if old is None and not append and before is not None:
+        raise FileExistsError(
+            f"{path} exists. Read it first. Use edit or append to change it."
+        )
+    if old is not None or append:
+        if before is None:
+            raise FileNotFoundError("File missing. Use write to create it.")
+        if (
+            revisions is not None
+            and revisions.get(p) != hashlib.sha256(before).digest()
+        ):
+            raise ValueError(f"Read the latest {path} before making an edit or append.")
     original = (before or b"").decode()
+    if not isinstance(content, str) or (old is not None and not isinstance(old, str)):
+        raise TypeError("Provide text for content and old.")
+    if "\r\n" in original and "\n" not in original.replace("\r\n", ""):
+        content = content.replace("\r\n", "\n").replace("\n", "\r\n")
+        if old is not None:
+            old = old.replace("\r\n", "\n").replace("\n", "\r\n")
+    if append:
+        if not content or content.strip() in original:
+            raise ValueError("Nothing new to append.")
+        eol = "\r\n" if "\r\n" in original else "\n"
+        content = (
+            original
+            + ("" if not original or original.endswith("\n") else eol)
+            + content
+        )
     if old is not None:
         if not old or original.count(old) != 1:
             raise ValueError("Exact old text must occur once")
         content = original.replace(old, content)
+    if original.startswith("\ufeff") and not content.startswith("\ufeff"):
+        content = "\ufeff" + content
     after = content.encode()
+    if len(after) > 2_000_000:
+        raise ValueError("File too large")
     if before == after:
         return "Already identical"
     diff = "".join(
@@ -209,7 +249,14 @@ def replace(root, path, content, approve, old=None):
         tmp = p.with_name("." + key)
         with tmp.open("xb") as stream:
             stream.write(after)
-        tmp.replace(p)
+        if before is None:
+            tmp.rename(
+                p
+            )  # Windows rename refuses to overwrite a file created during review.
+        else:
+            tmp.replace(p)
+        if revisions is not None:
+            revisions.pop(p, None)
         return "Saved " + path + " | undo " + key
 
 

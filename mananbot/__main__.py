@@ -38,6 +38,39 @@ def main():
                 default="auto",
             )
             cmd.add_argument("--memory", action="store_true")
+            cmd.add_argument(
+                "--isolate",
+                action="store_true",
+                help="create a fresh Git worktree from HEAD",
+            )
+            cmd.add_argument(
+                "--checkpoint",
+                action="store_true",
+                help="commit agent edits locally in an isolated Git worktree",
+            )
+            cmd.add_argument(
+                "--restricted",
+                action="store_true",
+                help="disable PowerShell, desktop and device actions",
+            )
+            cmd.add_argument(
+                "--max-steps",
+                type=int,
+                default=10,
+                help="maximum tool iterations per worker",
+            )
+            cmd.add_argument(
+                "--seconds",
+                type=int,
+                default=0,
+                help="wall time budget checked between actions",
+            )
+            cmd.add_argument(
+                "--token-budget",
+                type=int,
+                default=80000,
+                help="stop creating agent messages at this many total tokens",
+            )
             cmd.add_argument("--auto-edit", action="store_true")
     cmd = sub.add_parser(
         "serve", help="start authenticated localhost API; review actions here"
@@ -116,6 +149,13 @@ def main():
             else:
                 print(getattr(media, name)(engine, args.prompt, args.out))
     else:
+        if name == "run" and args.checkpoint and not args.isolate:
+            cli.error("--checkpoint requires --isolate")
+        if name == "run" and args.isolate:
+            from .repository import isolate
+
+            root = isolate(root)
+            print("Isolated project", root, flush=True)
         m = Manager([root], approve)
         try:
             if name == "serve":
@@ -140,6 +180,10 @@ def main():
                         args, "mode", "desktop" if name == "desktop" else "auto"
                     ),
                     auto=getattr(args, "auto_edit", False),
+                    restricted=getattr(args, "restricted", False),
+                    max_steps=getattr(args, "max_steps", 10),
+                    token_budget=getattr(args, "token_budget", 80000),
+                    seconds=getattr(args, "seconds", 0),
                 )
                 seen = 0
                 while True:
@@ -150,6 +194,10 @@ def main():
                         break
                     time.sleep(0.15)
                 print(t.result)
+                if name == "run" and args.checkpoint and t.status == "done":
+                    from .repository import checkpoint
+
+                    print(checkpoint(root, t.edits))
                 return int(t.status != "done")
         finally:
             m.close()
