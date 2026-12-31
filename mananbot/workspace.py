@@ -227,6 +227,9 @@ def replace(root, path, content, approve, old=None, *, revisions=None, append=Fa
         content = original.replace(old, content)
     if original.startswith("\ufeff") and not content.startswith("\ufeff"):
         content = "\ufeff" + content
+    from .access import validate_change
+
+    validate_change(p, content)
     after = content.encode()
     if len(after) > 2_000_000:
         raise ValueError("File too large")

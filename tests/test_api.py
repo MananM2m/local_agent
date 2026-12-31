@@ -1,20 +1,41 @@
 """Real loopback requests with a disposable token and no model downloads."""
 
 import json
+import time
 from http.client import HTTPConnection
+from pathlib import Path
 
 import pytest
 
 from mananbot import api
 from mananbot.agent import Manager
+from mananbot.routing import Policy
 
 
-class Echo:
+class ScriptedEngine:
     def __init__(self):
         self.stats = {}
+        self.calls = []
+        self.kind = "text"
 
     def chat(self, role, prompt, **kwargs):
-        return prompt
+        system = kwargs.get("system", "")
+        self.calls.append((role, system, prompt))
+        if system.startswith("ROUTE"):
+            return json.dumps(
+                {
+                    "kind": self.kind,
+                    "depth": 1,
+                    "reasoning": 1,
+                    "output_tokens": 100,
+                    "criteria": "answer precisely",
+                }
+            )
+        if system.startswith("GRADE"):
+            return json.dumps({"passed": True, "feedback": ""})
+        if system.startswith("DELIVER"):
+            return json.dumps({"deliver": True})
+        return "Hello there!"
 
     def idle(self):
         pass
@@ -28,7 +49,7 @@ def local(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "HOME", tmp_path)
     project = tmp_path / "project"
     project.mkdir()
-    manager = Manager([project], engine=Echo())
+    manager = Manager([project], engine=ScriptedEngine(), policy=Policy())
     key = tmp_path / "api.token"
     key.write_text("old")
     server = api.start(manager, port=0)
@@ -74,6 +95,7 @@ def test_access(local):
     call(data=body, headers={"Origin": "null"}, status=403)
     call(data=body, headers={"Content-Type": "text/plain"}, status=400)
     call(data=body | {"auto": True}, status=400)
+    call(data=body | {"maintenance": True}, status=400)
     call(data=body | {"read_only": "false"}, status=400)
     call(data=body | {"prompt": "x" * 18001}, status=400)
     for root in (
@@ -110,11 +132,86 @@ def test_read_only_chat(local):
     data = {"model": model, "messages": [{"role": "user", "content": "Hi!"}]}
     call(chat, data | {"stream": True}, status=400)
     call(chat, data | {"tools": [{}]}, status=400)
+    for extra in (
+        {"model": "architect"},
+        {"maintenance": True},
+        {"mode": "coder"},
+        {"attachments": ["example.txt"]},
+    ):
+        call(chat, data | extra, status=400)
+    call(
+        chat,
+        {
+            "messages": [
+                {"role": "user", "content": "hello", "attachments": ["one.txt"]}
+            ]
+        },
+        status=400,
+    )
+    manager.remember.update(manager.roots)
+    manager.engine.kind = "desktop"  # A bad routing decision cannot enable tools.
     result = call(chat, data)
     assert result["choices"][0]["message"] == {
         "role": "assistant",
-        "content": "user: Hi!",
+        "content": "Hello there!",
     }
+    assert [role for role, _, _ in manager.engine.calls] == [
+        "router",
+        "worker",
+        "router",
+    ]
+    assert "user: Hi!" in manager.engine.calls[0][2]
     task = next(iter(manager.tasks.values()))
     assert task.read_only and not task.memory
     call("/tasks/" + task.id, status=404)
+
+
+def test_attachment_input(local):
+    call, manager, body = local
+    root = Path(body["root"])
+    (root / "one.txt").write_text("sample text", encoding="utf8")
+    data = body | {"attachments": ["one.txt"]}
+    call(data=data, status=400)
+    data["read_only"] = False
+    for extra in (
+        {"mode": "coder"},
+        {"model": "worker"},
+        {"attachments": "one.txt"},
+        {"attachments": [None]},
+        {"attachments": None},
+    ):
+        call(data=data | extra, status=400)
+    for name in ("../outside.txt", ".env", ".mananbot/api.token"):
+        call(data=data | {"attachments": [name]}, status=403)
+    call(data=data | {"attachments": ["one.txt", "one.txt"]}, status=400)
+    assert not manager.tasks
+    response = call(data=data, status=202)
+    assert list(manager.tasks[response["id"]].attachments) == ["one.txt"]
+    deadline = time.monotonic() + 3
+    while True:
+        state = call("/tasks/" + response["id"])
+        if state["status"] not in ("queued", "running"):
+            break
+        assert time.monotonic() < deadline, state
+        time.sleep(0.01)
+    assert state["status"] == "done", state
+    calls = manager.engine.calls
+    assert calls[0][0] == "router" and "sample text" in calls[0][2]
+    assert any(
+        role == "worker" and "sample text" in prompt for role, _, prompt in calls
+    )
+    assert calls[-1][0] == "router"
+
+
+def test_shutdown_closes_submission_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "HOME", tmp_path)
+    manager = Manager([tmp_path], engine=ScriptedEngine(), policy=Policy())
+    server = api.start(manager, port=0)
+    try:
+        server.shutdown()
+        with pytest.raises(RuntimeError):
+            server.submit(str(tmp_path), "late request", True)
+        assert not manager.tasks and not server.keyfile.exists()
+    finally:
+        server.server_close()
+        manager.close()

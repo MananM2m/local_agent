@@ -11,7 +11,11 @@ CONFIG = HOME / "roles.json"
 
 def registry():
     if CONFIG.exists():
-        return json.loads(CONFIG.read_text())
+        data = json.loads(CONFIG.read_text())
+        for name, entry in DEFAULTS.items():
+            data["models"].setdefault(name, entry)
+            data["roles"].setdefault(name, [name])
+        return data
     return {"models": DEFAULTS.copy(), "roles": {k: [k] for k in DEFAULTS}}
 
 
@@ -169,10 +173,8 @@ def command(action, *args):
 
         with Engine() as engine:
             start = time.monotonic()
-            print(
-                engine.chat(
-                    args[0], "Write a Python function to add two integers.", limit=100
-                )
+            engine.chat(
+                args[0], "Write a Python function to add two integers.", limit=100
             )
             print(
                 engine.stats,

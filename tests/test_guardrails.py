@@ -53,7 +53,7 @@ def test_block_execution(session):
     t.read_only = True
     with pytest.raises(PermissionError):
         m.tool(t, dict(tool="read"))
-    with pytest.raises(PermissionError):
+    with pytest.raises(TypeError):
         m.submit(t.root, "hi", mode="desktop", restricted=True)
     with pytest.raises(ValueError):
         m.submit(t.root, "hi", max_steps=0)

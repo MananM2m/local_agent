@@ -23,6 +23,25 @@ The extension uses Node's HTTP client with a fixed IPv4 loopback address on port
 
 `POST /tasks` includes an absolute folder path in `root`, a `prompt`, and a `read_only` flag. Read-only submissions require a compatible server that enforces the flag and acknowledges it with `read_only: true`. The client polls `GET /tasks/{id}` during a task. Cancelling requests `POST /tasks/{id}/cancel`. Review or stop the task in the GUI if connectivity fails.
 
+All tasks enter through the same lightweight front agent. The request does not select a worker or supervisor. A read-only request still follows the routing and review process, with no file access, tools or saved project memory. Selection and diagnostic commands pass their input inline. The extension does not send attachments automatically. Maintenance requests are available only in the GUI.
+
+For a local client using the task API, add an optional `attachments` array of project-relative filenames to a delegated request. Each name refers to a file already in the authorized project. Do not include absolute paths or upload file contents in this array. For example, a `POST /tasks` body could contain the following fields.
+
+```json
+{
+  "root": "C:/dev/widget",
+  "prompt": "Explain how this error relates to the parser implementation.",
+  "attachments": ["src/parser.py", "screenshots/error.png"],
+  "read_only": false
+}
+```
+
+The same request from the terminal uses `run` with one `--attach` per file.
+
+```powershell
+.\mananbot.cmd --root C:\dev\widget run "Explain how this error relates to the parser implementation." --attach src/parser.py --attach screenshots/error.png
+```
+
 ## Smoke test
 
 1. In a disposable project, select a short function and run **Ask About Code**. Confirm the output shows a task ID and an answer.
@@ -35,8 +54,8 @@ The extension uses Node's HTTP client with a fixed IPv4 loopback address on port
 
 ## Local API for other editors
 
-Alternatively start the server from the installation directory with `.\.venv\Scripts\python.exe -m mananbot --root C:\path\to\project serve`. Review approvals in this terminal. Run only one server at a time.
+Alternatively start the server from the installation directory with `.\mananbot.cmd --root C:\path\to\project serve`. Review approvals in this terminal. Run only one server at a time.
 
 The bearer token rotates each time the API starts. Keep the installation directory private. Any process with the token can submit tasks to any currently authorized project and access tasks created through this API session if it knows their IDs. The API rejects browser-origin requests. GUI-only tasks and chat completions are excluded from the task endpoints. Disabling the API does not cancel previously submitted workspace tasks.
 
-For local clients with basic OpenAI-compatible support, use `http://127.0.0.1:8765/v1` and model `mananbot`. Send the file's contents as a bearer token. `GET /v1/models` lists the local routing alias. `POST /v1/chat/completions` accepts plain text messages in non-streaming mode. The server flattens the role and content pairs into one prompt, disables tools and project memory, and associates this request with the alphabetically first authorized project. Other generation parameters are ignored. The prompt limit is 18,000 characters and the completion timeout is ten minutes.
+For local clients with basic OpenAI-compatible support, use `http://127.0.0.1:8765/v1` and model `mananbot`. Use the contents of `.mananbot\api.token` as the bearer token. `GET /v1/models` lists the local routing alias. `POST /v1/chat/completions` accepts plain text messages in non-streaming mode. Attachments, mode overrides and individual worker model IDs are rejected. The server flattens the role and content pairs into one prompt, disables tools and project memory, and associates this request with the alphabetically first authorized project. Other generation parameters are ignored. The prompt limit is 18,000 characters and the completion timeout is ten minutes.

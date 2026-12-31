@@ -81,18 +81,12 @@ def main():
         project = Path(d)
         manager = Manager([project])
         try:
-            for role, goal in [
-                (
-                    "coder",
-                    "Create calc.py containing only a Python function double(x) returning x * 2. Write the file. No commands.",
-                ),
-                (
-                    "architect",
-                    "Have one coder append triple(x) returning x * 3 to calc.py preserving double(x). In test_calc.py write only import calc and these two module-level assertions: assert calc.double(2) == 4 and assert calc.triple(2) == 6 on separate lines. No commands or other work.",
-                ),
+            for goal in [
+                "Create calc.py containing only a Python function double(x) returning x * 2. Write the file. No commands.",
+                "Append triple(x) returning x * 3 to calc.py preserving double(x). In test_calc.py write only import calc and these two module-level assertions: assert calc.double(2) == 4 and assert calc.triple(2) == 6 on separate lines. No commands or other work.",
             ]:
                 task = manager.submit(
-                    project, goal, mode=role, auto=True, restricted=True, seconds=300
+                    project, goal, auto=True, restricted=True, seconds=300
                 )
                 while task.status in ("queued", "running"):
                     time.sleep(0.25)

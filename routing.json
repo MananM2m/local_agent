@@ -1,0 +1,6 @@
+{
+  "max_depth": 2,
+  "max_reasoning": 3,
+  "max_output_tokens": 1200,
+  "max_attempts": 3
+}

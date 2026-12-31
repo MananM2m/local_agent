@@ -39,7 +39,9 @@ class _LocalServer(ThreadingHTTPServer):
             self.slots.release()
 
     def shutdown(self):
-        self.stopping.set()
+        # Finish any in-flight submit before closing the queue to API requests.
+        with self.lock:
+            self.stopping.set()
         super().shutdown()
         try:
             if self.keyfile.read_text(encoding="ascii") == self.token:
@@ -47,7 +49,7 @@ class _LocalServer(ThreadingHTTPServer):
         except (OSError, UnicodeError):
             pass
 
-    def submit(self, root, prompt, read_only, expose=True):
+    def submit(self, root, prompt, read_only, *, attachments=(), expose=True):
         if not isinstance(prompt, str) or type(read_only) is not bool:
             raise ValueError
         prompt.encode("utf-8")
@@ -62,7 +64,7 @@ class _LocalServer(ThreadingHTTPServer):
         with self.lock:
             if self.stopping.is_set():
                 raise RuntimeError
-            task = self.manager.submit(path, prompt, read_only)
+            task = self.manager.submit(path, prompt, read_only, attachments=attachments)
             if expose:
                 self.ids.intersection_update(self.manager.tasks.copy())
                 self.ids.add(task.id)
@@ -110,7 +112,9 @@ class _Handler(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             return
         except (PermissionError, FileNotFoundError):
-            self.reply(403, "Choose an authorized local project.")
+            self.reply(
+                403, "Choose an authorized local project and accessible project files."
+            )
         except (TypeError, ValueError, RecursionError):
             self.reply(400, "Invalid request.")
         except RuntimeError:
@@ -138,10 +142,20 @@ class _Handler(BaseHTTPRequestHandler):
         post = self.command == "POST"
         body = self.body() if post else {}
         if post and self.path == "/tasks":
-            if body.keys() - {"root", "prompt", "read_only"}:
+            if body.keys() - {"root", "prompt", "read_only", "attachments"}:
                 raise ValueError
+            attachments = body.get("attachments", [])
+            if not isinstance(attachments, list) or any(
+                not isinstance(a, str) for a in attachments
+            ):
+                raise ValueError
+            if attachments and body.get("read_only"):
+                return self.reply(400, "Text-only requests cannot include attachments.")
             task = s.submit(
-                body.get("root"), body.get("prompt"), body.get("read_only", False)
+                body.get("root"),
+                body.get("prompt"),
+                body.get("read_only", False),
+                attachments=tuple(attachments),
             )
             return self.reply(202, {"id": task.id, "read_only": task.read_only})
         if post and self.path == "/v1/chat/completions":
@@ -165,6 +179,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.reply(404, "Unknown route or task.")
 
     def completion(self, body):
+        if body.keys() & {"mode", "attachments", "role", "maintenance"}:
+            return self.reply(400, "Use the mananbot alias with text-only messages.")
         if body.get("stream", False) is not False or body.get("tools"):
             return self.reply(400, "Use non-streaming text chat without tools.")
         messages = body.get("messages")
@@ -183,7 +199,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "developer",
             ):
                 raise ValueError
-            if not isinstance(msg.get("content"), str):
+            if "attachments" in msg or not isinstance(msg.get("content"), str):
                 raise TypeError
             lines.append(msg["role"] + ": " + msg["content"])
         roots = sorted(self.server.manager.roots.copy())

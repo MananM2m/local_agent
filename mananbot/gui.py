@@ -3,7 +3,6 @@
 import ctypes
 import json
 import queue
-import re
 import threading
 import time
 from pathlib import Path
@@ -12,6 +11,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from tkinter.scrolledtext import ScrolledText
 import psutil
 from .agent import Manager
+from .store import ROOT
 from . import models, workspace, devices
 
 BG = "#10141c"
@@ -81,7 +81,7 @@ def display(box, msg, *, top=False):
 
 
 def toggle(parent, text, var, command=None):
-    tk.Checkbutton(
+    widget = tk.Checkbutton(
         parent,
         text=text,
         variable=var,
@@ -92,7 +92,9 @@ def toggle(parent, text, var, command=None):
         activeforeground=MINT,
         selectcolor=CARD,
         font=FONT,
-    ).pack(side="left", padx=4)
+    )
+    widget.pack(side="left", padx=4)
+    return widget
 
 
 def select(parent, values, width=12):
@@ -156,32 +158,84 @@ def state(task):
     return "paused" if task.pause.is_set() else task.status
 
 
+STAGES = ("Route", "Produce", "Review", "Deliver")
+STAGE_INDEX = {
+    "Routing": 0,
+    "Delegating": 0,
+    "Producing": 1,
+    "Revising": 1,
+    "Reviewing": 2,
+    "Delivering": 3,
+}
+IMAGE_FORMATS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
+
+
 def progress(task):
-    """Only report delegation counts actually announced by the planner."""
-    steps = [
-        match[1]
-        for event in task.events
-        if (match := re.match(r"^\d\d:\d\d:\d\d  └ (\d+/\d+) ", event))
-    ]
-    agent = next(
-        (
-            event[10:].split()[0]
-            for event in reversed(task.events)
-            if event.endswith(" • inference")
-        ),
-        task.mode,
-    )
-    parts = [state(task).upper(), agent]
-    if steps:
-        parts.append("subtask " + steps[-1])
+    phase = getattr(task, "phase", "") if state(task) == "running" else ""
+    parts = [phase or state(task).capitalize()]
+    attempt = getattr(task, "attempt", 0)
+    if attempt > 1:
+        parts.append(f"pass {attempt}")
+    jobs = list(task.jobs)
+    if len(jobs) > 1:
+        done = sum(job["status"] == "done" for job in jobs)
+        parts.append(f"{done}/{len(jobs)} jobs complete")
     parts.append(f"{task.tokens:,} tokens")
     return "   ·   ".join(parts)
+
+
+def image_output(task):
+    if task and task.status == "done":
+        return next(
+            (
+                f
+                for f in getattr(task, "artifacts", ())
+                if str(f).lower().endswith(IMAGE_FORMATS)
+            ),
+            None,
+        )
+
+
+def task_text(task, details=False):
+    files = getattr(task, "attachments", ())
+    request = task.prompt
+    if files:
+        request += "\n\nAttached\n" + "\n".join(map(str, files))
+    if details:
+        ordered = [
+            f"{i}. {j['role']}   ·   {j['status']}\n{j['goal']}"
+            for i, j in enumerate(list(task.jobs), 1)
+        ]
+        supervisor = (
+            "Advanced"
+            if getattr(task, "supervisor", "") == "architect"
+            else "Lightweight"
+        )
+        return "\n\n".join(
+            [f"{supervisor} supervisor", *ordered, "\n".join(task.events)]
+        )
+    body = "YOU\n" + request
+    if task.status in FINAL:
+        if task.status == "done":
+            body += "\n\nMANANBOT\n" + task.result
+            if getattr(task, "artifacts", ()):
+                body += "\n\nOUTPUT FILES\n" + "\n".join(map(str, task.artifacts))
+        else:
+            body += "\n\n" + task.status.upper() + "\n" + task.result
+    return body
 
 
 def style(win):
     theme = ttk.Style(win)
     theme.theme_use("clam")
     theme.configure(".", font=FONT, background=CARD, foreground=INK, borderwidth=0)
+    theme.configure("TNotebook", background=BG, borderwidth=0)
+    theme.configure("TNotebook.Tab", background=CARD, foreground=DIM, padding=(14, 6))
+    theme.map(
+        "TNotebook.Tab",
+        background=[("selected", PANEL)],
+        foreground=[("selected", MINT)],
+    )
     theme.configure("TCombobox", arrowcolor=INK, fieldbackground=CARD, bordercolor=CARD)
     theme.map(
         "TCombobox",
@@ -229,8 +283,14 @@ class Panel:
         self.manager = Manager([project], self.approve)
         self.project = project = project.resolve(strict=True)
         self.api = None
+        self.maintenance = False
+        self.drafts = {}
+        self.pending_approvals = set()
         self.latest = None
         self.revision = None
+        self.attachments = []
+        self.restricted = tk.BooleanVar()
+        self.details = tk.BooleanVar()
         self.memory = tk.BooleanVar()
         self.auto = tk.BooleanVar()
         self.serving = tk.BooleanVar()
@@ -253,13 +313,17 @@ class Panel:
         label(side, "     LOCAL    /    WINDOWS", DIM, MONO).pack(
             fill="x", pady=(0, 22)
         )
+        self.project_controls = []
         for name, fn in [
             ("＋   Open project", self.open),
-            ("Models & routing", self.models),
+            ("Model library", self.models),
             ("USB inventory", self.inventory),
             ("Project history", self.history),
         ]:
-            button(side, name, fn).pack(fill="x", padx=16, pady=3)
+            widget = button(side, name, fn)
+            widget.pack(fill="x", padx=16, pady=3)
+            if fn in (self.open, self.history):
+                self.project_controls.append(widget)
         self.queue_title = label(side, "TASKS", DIM, MONO)
         self.queue_title.pack(fill="x", padx=18, pady=(18, 8))
         self.tasks = tk.Listbox(
@@ -278,7 +342,7 @@ class Panel:
         self.tasks.pack(fill="both", expand=True, padx=12)
         self.taskkeys = []
         self.tasks.bind("<<ListboxSelect>>", self.choose)
-        toggle(
+        self.api_toggle = toggle(
             bar(side, padx=12, pady=6),
             "VS Code API  ·  8765",
             self.serving,
@@ -292,7 +356,21 @@ class Panel:
         self.metrics = label(side, "", DIM, MONO)
         self.metrics.pack(fill="x", padx=16, pady=(5, 18))
         body = tk.Frame(win, bg=BG)
-        body.pack(fill="both", expand=True, padx=24, pady=22)
+        body.pack(fill="both", expand=True, padx=24, pady=14)
+        # Both tabs reuse the same task viewer and composer.
+        self.tabs = ttk.Notebook(body)
+        self.tabs.pack(fill="x", pady=(0, 8))
+
+        def tab(title, path):
+            page = tk.Frame(self.tabs, bg=PANEL)
+            location = label(page, str(path), DIM, MONO)
+            location.pack(fill="x", padx=10, pady=4)
+            self.tabs.add(page, text=title)
+            return location
+
+        self.path = tab("Project", project)
+        tab("Maintain mananbot", ROOT)
+        self.tabs.bind("<<NotebookTabChanged>>", self.change_tab)
         line = bar(body)
         self.title = label(line, project.name, INK, ("Segoe UI", 16, "bold"))
 
@@ -306,9 +384,8 @@ class Panel:
         self.status = label(line, "", MINT, MONO)
         self.status.pack(side="right", padx=12)
         self.title.pack(side="left", expand=True, fill="x")
-        self.path = label(body, str(project), DIM, MONO)
-        self.path.pack(fill="x", pady=(4, 18))
-        line = bar(body, pady=(0, 10))
+        line = bar(body, pady=(8, 10))
+        self.preview_button = button(line, "Preview image", self.preview)
 
         for name, fn in [
             ("Stop", self.stop),
@@ -321,51 +398,213 @@ class Panel:
                 self.pause_button = control
             if name == "Stop":
                 self.stop_button = control
-        self.activity = label(line, "ACTIVITY", DIM, MONO)
+        toggle(line, "Activity", self.details, self.refresh_tasks)
+        self.activity = label(line, "Ready", DIM, MONO)
         self.activity.pack(side="left", expand=True, fill="x")
-        self.workbar = ttk.Progressbar(body, mode="indeterminate")
+        flow = bar(body, pady=(0, 10))
+        self.stages = []
+        for i, name in enumerate(STAGES):
+            if i:
+                label(flow, "→", DIM).pack(side="left")
+            step = label(flow, name, DIM, ("Segoe UI", 10, "bold"))
+            step.configure(anchor="center", bg=CARD, pady=3)
+            step.pack(side="left", fill="x", expand=True, padx=3)
+            self.stages.append(step)
+        self.workbar = ttk.Progressbar(body, mode="indeterminate", length=1)
         self.workbar.pack(fill="x")
         self.moving = False
-        self.log = area(body, height=9)
+        self.log = area(body, height=1)
         self.log.pack(fill="both", expand=True)
-        display(
-            self.log,
-            "Ready. Choose a project and describe a task.\n\nAuto routes work by complexity. Ask uses no tools.\nRestricted disables shell commands, PC control and device access.\nDesktop requires approval and expires after five minutes.\nCtrl+Alt+F8 stops desktop control.",
+        self.log.tag_configure(
+            "speaker", font=("Segoe UI", 10, "bold"), foreground=MINT
         )
-        label(body, "NEW TASK", DIM, MONO).pack(fill="x", pady=(16, 8))
+        self.log.tag_configure("user", font=("Segoe UI", 10, "bold"), foreground=DIM)
+        self.welcome()
+
+        compose = bar(body, pady=(12, 6))
+        self.attach_button = button(compose, "＋ Attach files", self.attach)
+        self.attach_button.pack(side="left")
+        self.clear_button = button(compose, "Clear", self.clear_files)
+        self.clear_button.pack(side="right")
+        self.remove_button = button(compose, "Remove", self.remove_file)
+        self.remove_button.pack(side="right", padx=(0, 6))
+        self.files = ttk.Combobox(compose, state="disabled", font=MONO, width=1)
+        self.files.pack(side="left", fill="x", expand=True, ipady=4, padx=8)
+        self.update_files()
         self.prompt = area(body, height=4)
         self.prompt.pack(fill="x")
         self.prompt.bind("<Control-Return>", self.run)
-        line = bar(body, pady=(14, 0))
-        self.mode = select(
-            line,
-            [
-                "auto",
-                "ask",
-                "restricted",
-                "worker",
-                "coder",
-                "architect",
-                "device",
-                "desktop",
-            ],
+        self.prompt.bind("<Control-o>", self.attach)
+        line = bar(body, pady=(10, 0))
+        button(line, "Send   Ctrl ↵", self.run, True).pack(side="right")
+        memory_toggle = toggle(line, "Project memory", self.memory, self.remember)
+        self.auto_toggle = toggle(line, "Auto-apply edits", self.auto, self.edits)
+        restricted_toggle = toggle(line, "Block shell, PC & devices", self.restricted)
+        self.project_controls.extend(
+            (memory_toggle, self.auto_toggle, restricted_toggle, self.api_toggle)
         )
-        toggle(line, "Project memory", self.memory, self.remember)
-        toggle(line, "Auto-apply edits", self.auto, self.edits)
-        button(line, "Run   Ctrl ↵", self.run, True).pack(side="right")
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         self.tick()
+
+    def in_context(self, task):
+        return task.root == self.project and task.maintenance == self.maintenance
+
+    def busy(self):
+        return bool(self.pending_approvals) or any(
+            t.status not in FINAL for t in self.manager.tasks.copy().values()
+        )
+
+    def change_tab(self, event=None):
+        maintenance = self.tabs.index("current") == 1
+        if maintenance == self.maintenance:
+            return
+        if maintenance and not self.busy() and self.api:
+            # Close the local endpoint before the final check for concurrent submissions.
+            self.serving.set(False)
+            self.server()
+        if self.busy():
+            self.tabs.select(int(self.maintenance))
+            messagebox.showinfo(
+                "Active tasks",
+                "Finish or stop pending tasks before changing tabs.",
+                parent=self.win,
+            )
+            return
+
+        self.drafts[self.maintenance] = (
+            self.prompt.get("1.0", "end-1c"),
+            self.attachments,
+            self.latest,
+            self.details.get(),
+            self.auto.get(),
+            self.restricted.get(),
+        )
+        self.maintenance = maintenance
+        # Keep the API allowlist unchanged, even if the project is mananbot itself.
+        self.project = ROOT if maintenance else next(iter(self.manager.roots))
+        self.title["text"] = "Review required" if maintenance else self.project.name
+        self.title.configure(fg=RED if maintenance else INK)
+        for widget in self.project_controls:
+            widget.configure(state="disabled" if maintenance else "normal")
+        prompt, self.attachments, self.latest, details, auto, restricted = (
+            self.drafts.pop(maintenance, ("", [], None, False, False, False))
+        )
+        self.memory.set(not maintenance and self.project in self.manager.remember)
+        self.auto.set(False if maintenance else auto)
+        self.restricted.set(maintenance or restricted)
+        self.details.set(details)
+        self.prompt.delete("1.0", "end")
+        self.prompt.insert("1.0", prompt)
+        self.update_files()
+        self.revision = self.taskrev = None
+        self.welcome()
+        self.refresh_tasks()
+        self.prompt.focus_set()
+
+    def welcome(self):
+        display(
+            self.log,
+            "MANANBOT   /   MAINTENANCE\n\nAsk about mananbot's source code, debug a problem or propose changes to settings and permissions.\n\nReview each edit before it is applied. Restart mananbot after changing its source. Project memory and the VS Code API are off here."
+            if self.maintenance
+            else "MANANBOT\n\nDescribe your task below. You can attach files from the open project.\n\nI’ll choose the right tools, review the result and request revisions when needed. Open Activity to see the steps.\n\nDesktop access requires approval. Press Ctrl+Alt+F8 to disarm it.",
+        )
+
+        self.log.tag_add("speaker", "1.0", "1.end")
+
+    def attach(self, event=None):
+        paths = filedialog.askopenfilenames(
+            parent=self.win,
+            initialdir=str(self.project),
+            title="Attach files from this project",
+        )
+        selected = list(self.attachments)
+        try:
+            for raw in paths:
+                path = Path(raw)
+                if not path.is_relative_to(self.project):
+                    raise ValueError("Choose files within the open project.")
+                rel = path.relative_to(self.project).as_posix()
+                if not workspace.safe(self.project, rel).is_file():
+                    raise ValueError("Select files, not folders.")
+                if not any(Path(x) == Path(rel) for x in selected):
+                    selected.append(rel)
+            if len(selected) > 8:
+                raise ValueError("Attach up to eight files per request.")
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Cannot attach", str(exc), parent=self.win)
+            return "break"
+        if paths:
+            self.attachments = selected
+            self.update_files()
+        return "break"
+
+    def update_files(self):
+        n = len(self.attachments)
+        self.files.configure(
+            values=self.attachments, state="readonly" if n else "disabled"
+        )
+        self.attach_button["text"] = f"＋ Attach ({n})" if n else "＋ Attach files"
+        self.remove_button["state"] = self.clear_button["state"] = (
+            "normal" if n else "disabled"
+        )
+        if n:
+            self.files.current(n - 1)
+        else:
+            self.files.set("No files attached")
+
+    def clear_files(self):
+        self.attachments = []
+        self.update_files()
+
+    def remove_file(self):
+        index = self.files.current()
+        if index >= 0:
+            self.attachments.pop(index)
+            self.update_files()
+
+    def preview(self):
+        path = image_output(self.latest)
+        if not path or not self.in_context(self.latest):
+            return
+        from PIL import Image, ImageTk
+
+        try:
+            f = workspace.safe(self.project, str(path))
+            if f.stat().st_size > 48_000_000:
+                raise ValueError("Image exceeds the 48 MB preview limit.")
+            with Image.open(f, formats=["PNG", "JPEG", "WEBP", "BMP", "GIF"]) as img:
+                if img.width * img.height > 32_000_000:
+                    raise ValueError("Image exceeds the 32 megapixel preview limit.")
+                img.thumbnail(
+                    (
+                        min(960, int(self.win.winfo_screenwidth() * 0.8)),
+                        min(800, int(self.win.winfo_screenheight() * 0.8)),
+                    )
+                )
+                photo = ImageTk.PhotoImage(img, master=self.win)
+        except (ValueError, OSError, Image.DecompressionBombError) as exc:
+            return messagebox.showerror("Image unavailable", str(exc), parent=self.win)
+        win = tk.Toplevel(self.win, bg=BG)
+        win.title(str(path))
+        view = tk.Label(win, image=photo, bg=BG)
+        view.image = photo
+        view.pack(padx=10, pady=10)
+        win.bind("<Escape>", lambda event: win.destroy())
 
     def set_profile(self, event=None):
         # The engine re-evaluates its load configuration on the next request.
         self.manager.engine.profile = self.profile.get()
 
     def open(self):
+        if self.maintenance:
+            return
         folder = filedialog.askdirectory(mustexist=True, parent=self.win)
         if folder:
             self.switch(folder)
 
     def switch(self, folder):
+        if self.maintenance:
+            return
         try:
             if str(folder).replace("\\", "/").startswith("//"):
                 raise ValueError("Select a local project folder.")
@@ -376,7 +615,9 @@ class Panel:
             return messagebox.showerror("Project", str(exc), parent=self.win)
         if p == self.project:
             return
-        if self.prompt.get("1.0", "end-1c").strip() and not messagebox.askyesno(
+        if (
+            self.attachments or self.prompt.get("1.0", "end-1c").strip()
+        ) and not messagebox.askyesno(
             "Switch project",
             "Discard the current draft and switch projects?",
             parent=self.win,
@@ -385,7 +626,7 @@ class Panel:
         if self.api:
             self.serving.set(False)
             self.server()
-        if any(t.status not in FINAL for t in self.manager.tasks.copy().values()):
+        if self.busy():
             return messagebox.showinfo(
                 "Active tasks",
                 "Stop or finish pending tasks before switching projects.",
@@ -397,19 +638,22 @@ class Panel:
         self.path["text"] = str(p)
         self.auto.set(False)
         self.memory.set(p in self.manager.remember)
-        self.mode.set("auto")
+        self.details.set(False)
+        self.clear_files()
         self.latest = self.revision = self.taskrev = None
         self.prompt.delete("1.0", "end")
-        display(self.log, "Ready.")
+        self.welcome()
         self.refresh_tasks()
 
     def edits(self):
         if not self.auto.get():
             for t in self.manager.tasks.copy().values():
-                if t.root == self.project and t.status not in FINAL:
+                if self.in_context(t) and t.status not in FINAL:
                     t.auto = False
 
     def remember(self):
+        if self.maintenance:
+            return
         group = self.manager.remember.copy()
         (group.add if self.memory.get() else group.discard)(self.project)
         try:
@@ -424,7 +668,7 @@ class Panel:
         self.manager.remember = group
         if not self.memory.get():
             for t in self.manager.tasks.copy().values():
-                if t.root == self.project and t.status not in FINAL:
+                if self.in_context(t) and t.status not in FINAL:
                     t.memory = False
 
     def server(self):
@@ -432,6 +676,8 @@ class Panel:
             self.api.shutdown()
             self.api.server_close()
             self.api = None
+        if self.maintenance:
+            self.serving.set(False)
         if self.serving.get():
             try:
                 from .api import start
@@ -442,16 +688,23 @@ class Panel:
                 messagebox.showerror("API unavailable", str(exc))
 
     def run(self, event=None):
-        mode = self.mode.get()
         try:
-            self.latest = self.manager.submit(
-                self.project,
-                self.prompt.get("1.0", "end").strip(),
-                mode == "ask",
-                mode="auto" if mode == "ask" else mode,
-                auto=self.auto.get(),
-            )
+            prompt = self.prompt.get("1.0", "end").strip()
+            if self.maintenance:
+                self.latest = self.manager.submit(
+                    ROOT, prompt, maintenance=True, attachments=list(self.attachments)
+                )
+            else:
+                self.latest = self.manager.submit(
+                    self.project,
+                    prompt,
+                    restricted=self.restricted.get(),
+                    attachments=list(self.attachments),
+                    auto=self.auto.get(),
+                )
             self.prompt.delete("1.0", "end")
+            self.clear_files()
+            self.details.set(False)
             self.refresh_tasks()
         except Exception as exc:
             messagebox.showerror("Cannot submit", str(exc))
@@ -465,7 +718,7 @@ class Panel:
     def stop(self):
         if self.latest and self.latest.status not in FINAL:
             self.latest.cancel.set()
-            if self.latest.mode == "desktop" and self.latest.status == "running":
+            if self.latest.status == "running":
                 self.manager.desktop.disarm()
 
     def pause(self):
@@ -496,6 +749,8 @@ class Panel:
         return w, box
 
     def history(self):
+        if self.maintenance:
+            return
         p = self.project
         w, box = self.popup("Project memory • " + p.name)
         display(
@@ -541,16 +796,22 @@ class Panel:
         done = threading.Event()
         result = []
 
-        def show():
-            if (
+        def eligible():
+            return not (
                 self.closing
                 or t.cancel.is_set()
-                or t.root != self.project
+                or not self.in_context(t)
                 or t.status in FINAL
-            ):
+            )
+
+        def show():
+            if not eligible():
                 done.set()
                 return
-            w, box = self.popup(title)
+            w, box = self.popup(
+                "Maintain mananbot  /  " + title if self.maintenance else title
+            )
+            self.pending_approvals.add(w)
             display(
                 box, "Project: " + str(t.root) + "\nTask: " + t.prompt + "\n\n" + detail
             )
@@ -558,20 +819,14 @@ class Panel:
 
             def finish(value):
                 if not done.is_set():
-                    result.append(
-                        value and not t.cancel.is_set() and t.root == self.project
-                    )
+                    result.append(value and eligible())
+                    self.pending_approvals.discard(w)
                     done.set()
                 if w.winfo_exists():
                     w.destroy()
 
             def check():
-                if (
-                    self.closing
-                    or t.cancel.is_set()
-                    or t.root != self.project
-                    or t.status in FINAL
-                ):
+                if not eligible():
                     finish(False)
                 elif not done.is_set():
                     w.after(100, check)
@@ -629,7 +884,7 @@ class Panel:
         tasks = [
             t
             for t in reversed(self.manager.tasks.copy().values())
-            if t.root == self.project
+            if self.in_context(t)
         ]
         rev = [(t.id, state(t)) for t in tasks]
         if rev != getattr(self, "taskrev", None):
@@ -649,6 +904,23 @@ class Panel:
                     self.tasks.selection_set(i)
                     self.tasks.see(i)
         t = self.latest
+        phase = getattr(t, "phase", "")
+        new = (
+            (
+                t.id,
+                len(t.events),
+                state(t),
+                t.tokens,
+                phase,
+                getattr(t, "attempt", 0),
+                self.details.get(),
+                tuple(job["status"] for job in t.jobs),
+            )
+            if t
+            else ()
+        )
+        if new == self.revision:
+            return
         available = t and t.status not in FINAL and not t.cancel.is_set()
         self.stop_button["state"] = self.pause_button["state"] = (
             "normal" if available else "disabled"
@@ -660,22 +932,46 @@ class Panel:
         if running != self.moving:
             self.moving = running
             self.workbar.start(35) if running else self.workbar.stop()
+        if image_output(t):
+            if not self.preview_button.winfo_manager():
+                self.preview_button.pack(side="right", before=self.stop_button, padx=3)
+        else:
+            self.preview_button.pack_forget()
+        current = STAGE_INDEX.get(phase)
+        for i, widget in enumerate(self.stages):
+            active = i == current and t and t.status not in FINAL
+            widget.configure(
+                bg=MINT if active else CARD,
+                fg=BG if active else MINT if t and t.status == "done" else DIM,
+            )
         if not t:
-            self.activity.configure(text="ACTIVITY", fg=DIM)
+            self.activity.configure(text="Ready", fg=DIM)
+            self.revision = ()
             return
-        new = (t.id, len(t.events), state(t), t.tokens)
-        if new != self.revision:
-            self.activity.configure(
-                text=progress(t), fg=RED if t.status == "failed" else MINT
-            )
-            y1, y2 = self.log.yview()
-            preserve = self.revision and self.revision[0] == t.id and y2 < 0.99
-            self.revision = new
-            display(
-                self.log, t.prompt + "\n\n" + "\n".join(t.events) + "\n\n" + t.result
-            )
-            if preserve:
-                self.log.yview_moveto(y1)
+        self.activity.configure(
+            text=progress(t), fg=RED if t.status == "failed" else MINT
+        )
+        y1, y2 = self.log.yview()
+        preserve = (
+            self.revision
+            and self.revision[0] == t.id
+            and self.revision[6] == self.details.get()
+            and y2 < 0.99
+        )
+        self.revision = new
+        display(self.log, task_text(t, self.details.get()))
+        if not self.details.get():
+            self.log.tag_add("user", "1.0", "1.end")
+            if t.status == "done":
+                # Derive the reply position from the submitted request, never a marker in its text.
+                line = t.prompt.count("\n") + 4
+                if getattr(t, "attachments", ()):
+                    line += len(t.attachments) + 2
+                self.log.tag_add("speaker", f"{line}.0", f"{line}.end")
+                if not preserve and self.log.yview()[0] > 0:
+                    self.log.yview(f"{line}.0")
+        if preserve:
+            self.log.yview_moveto(y1)
 
     def close(self):
         if (
@@ -713,7 +1009,7 @@ class ModelWindow:
         self.panel = panel
         self.busy = False
         self.win = win = tk.Toplevel(panel.win, bg=BG)
-        win.title("Models & routing   /   mananbot")
+        win.title("Model library   /   mananbot")
         win.geometry("900x610")
         win.minsize(720, 500)
         win.protocol("WM_DELETE_WINDOW", self.hide)

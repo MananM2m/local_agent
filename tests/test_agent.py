@@ -2,6 +2,10 @@ from mananbot import agent, workspace as ws
 import pytest, json, time, threading
 
 
+route = dict(kind="project", depth=2, reasoning=2, output_tokens=200, criteria="match")
+passed = dict(passed=True, feedback="matches")
+
+
 class Fake:
     def __init__(self, *answers):
         self.calls = []
@@ -36,36 +40,46 @@ def run(p, *answers, **options):
 def test_dispatch(tmp_path):
     t, roles = run(
         tmp_path,
+        dict(route, depth=4),
         {
-            "design": "two",
+            "criteria": "two",
             "tasks": [
-                {"role": "worker", "goal": "list"},
-                {"role": "coder", "goal": "implement"},
+                {"kind": "text", "goal": "list"},
+                {"kind": "code", "goal": "implement"},
             ],
         },
-        {"tool": "finish", "answer": "a"},
-        {"tool": "finish", "answer": "b"},
+        "a",
+        "b",
+        passed,
+        {"deliver": True},
         prompt="design a new app",
     )
     assert (
         t.status == "done"
-        and roles == ["architect", "worker", "coder"]
-        and t.tokens == 15
+        and roles == ["router", "architect", "worker", "coder", "architect", "router"]
+        and t.tokens == 30
+        and t.result == "a\n\nb"
     )
 
 
 def test_read_only(tmp_path):
     t, roles = run(
         tmp_path,
+        route,
         {"tool": "write", "path": "out", "content": "bad"},
+        passed,
         read_only=True,
         auto=True,
     )
-    assert t.status == "done" and not (tmp_path / "out").exists() and roles == ["coder"]
+    assert (
+        t.status == "done"
+        and not (tmp_path / "out").exists()
+        and roles == ["router", "coder", "router"]
+    )
 
 
 def test_approval(tmp_path):
-    t, _ = run(tmp_path, {"tool": "write", "path": "out", "content": "bad"})
+    t, _ = run(tmp_path, route, {"tool": "write", "path": "out", "content": "bad"})
     assert t.status == "failed" and not (tmp_path / "out").exists()
 
 
@@ -117,5 +131,5 @@ def test_command(tmp_path):
 
 
 def test_repeat(tmp_path):
-    t, _ = run(tmp_path, *[dict(tool="list")] * 3)
+    t, _ = run(tmp_path, route, *[dict(tool="list")] * 3)
     assert t.status == "failed" and "repeated" in t.result

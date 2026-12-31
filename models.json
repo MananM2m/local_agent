@@ -1,4 +1,11 @@
 {
+  "router": {
+    "repo": "bartowski/mlabonne_Qwen3-1.7B-abliterated-GGUF",
+    "file": "mlabonne_Qwen3-1.7B-abliterated-Q5_K_M.gguf",
+    "rev": "fb7311cea48018c704b343c2ccabaa0cbc13f4f3",
+    "size": 1257879488,
+    "sha": "82e76977af76235789ff201962bcb276a24cd7b18225e4bb3e4ec373f3787fb6"
+  },
   "llama-b13851-bin-win-cuda-12.4-x64": {
     "folder": "llama",
     "size": 393162321,

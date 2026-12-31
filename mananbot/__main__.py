@@ -5,7 +5,6 @@ from pathlib import Path
 from . import models
 from .agent import Manager
 from .workspace import undo, memory
-from .runtime import Engine
 
 
 def approve(t, title, detail):
@@ -28,14 +27,19 @@ def main():
     )
     sub = cli.add_subparsers(dest="command")
     sub.add_parser("gui")
-    for name in ("run", "ask", "desktop"):
-        cmd = sub.add_parser(name)
+    for name, help_text in (
+        ("run", "submit a request with optional project attachments"),
+        ("ask", "submit a text-only request with no project access"),
+    ):
+        cmd = sub.add_parser(name, help=help_text)
         cmd.add_argument("prompt")
         if name == "run":
             cmd.add_argument(
-                "--mode",
-                choices=["auto", "coder", "worker", "device", "architect"],
-                default="auto",
+                "--attach",
+                action="append",
+                metavar="FILE",
+                default=[],
+                help="attach a project-relative file (repeat for multiple files)",
             )
             cmd.add_argument("--memory", action="store_true")
             cmd.add_argument(
@@ -91,21 +95,9 @@ def main():
     cmd.add_argument("--clear", action="store_true")
     cmd = sub.add_parser("undo")
     cmd.add_argument("id")
-    cmd = sub.add_parser("inspect")
-    cmd.add_argument("path", type=Path)
-    cmd.add_argument(
-        "prompt", nargs="?", default="Describe or transcribe the input accurately."
-    )
-    for name in ("image", "sound", "video", "speak"):
-        cmd = sub.add_parser(name)
-        cmd.add_argument("prompt")
-        cmd.add_argument("out", type=Path)
-        if name == "image":
-            cmd.add_argument("--source", type=Path)
-            cmd.add_argument("--seed", type=int, default=-1)
-            for key in ("width", "height"):
-                cmd.add_argument("--" + key, type=int, default=896)
     args = cli.parse_args()
+    if str(args.root).replace("\\", "/").startswith("//"):
+        cli.error("Use a local project folder.")
     root = args.root.resolve(strict=True)
     if not root.is_dir() or str(root).startswith("\\\\") or root == Path(root.anchor):
         cli.error("Use a local project folder.")
@@ -132,28 +124,6 @@ def main():
         from .devices import inventory
 
         print(json.dumps(inventory(), indent=2))
-    elif name in ("image", "inspect", "sound", "speak", "video"):
-        from . import image, media
-
-        with Engine() as engine:
-            if name == "image":
-                print(
-                    image.generate(
-                        engine,
-                        args.prompt,
-                        args.out,
-                        seed=args.seed,
-                        width=args.width,
-                        height=args.height,
-                        source=args.source,
-                    )
-                )
-            elif name == "inspect":
-                print(media.inspect_file(engine, args.path, args.prompt))
-            elif name == "speak":
-                print(media.speak(args.prompt, args.out))
-            else:
-                print(getattr(media, name)(engine, args.prompt, args.out))
     else:
         if name == "run" and args.checkpoint and not args.isolate:
             cli.error("--checkpoint requires --isolate")
@@ -182,9 +152,7 @@ def main():
                     root,
                     args.prompt,
                     name == "ask",
-                    mode=getattr(
-                        args, "mode", "desktop" if name == "desktop" else "auto"
-                    ),
+                    attachments=getattr(args, "attach", ()),
                     auto=getattr(args, "auto_edit", False),
                     restricted=getattr(args, "restricted", False),
                     max_steps=getattr(args, "max_steps", 10),
