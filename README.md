@@ -40,7 +40,7 @@ The single file `.mananbot\memory.mbot` contains every saved project conversatio
 
 - **Reset everything saved** by closing mananbot and deleting that file. You can also move it somewhere private to keep a backup.
 - **Transfer** by closing both apps and moving the file into the other installation's `.mananbot` directory. Save any existing destination file separately first. Files replace one another without merging.
-- **Change Windows account or PC** by first recording **Project history → Show transfer key** on the original PC. The new account prompts for this key once. Store it separately. Anyone with both the file and key can read your saved projects.
+- **Change Windows account or PC** by choosing **Project history → Set passphrase** on the original PC before moving. The current account unlocks automatically. Enter the passphrase once on the new account. Until you choose a passphrase, use **Show transfer key** to obtain the generated key. Keep it private.
 - **If a project moved**, open its new folder, open **Project history**, choose the old entry and select **Relink moved project**. The installation's own project follows the file automatically.
 
 The maintenance conversation and active task list are session-only. Restarting clears them. Generated files, source edits, permissions, models, logs and local undo checkpoints are separate. [Transfer and recovery details](PORTABLE.md)

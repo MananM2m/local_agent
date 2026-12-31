@@ -98,6 +98,7 @@ def main():
     history_options.add_argument("--relink", metavar="PROJECT_ID")
     history_options.add_argument("--migrate", action="store_true")
     history_options.add_argument("--transfer-key", action="store_true")
+    history_options.add_argument("--set-passphrase", action="store_true")
     history_options.add_argument("--unlock", action="store_true")
     cmd = sub.add_parser("undo")
     cmd.add_argument("id")
@@ -131,10 +132,26 @@ def main():
             vault.relink(args.relink, root)
         elif args.transfer_key:
             print(vault.transfer_key())
+        elif args.set_passphrase:
+            from getpass import getpass
+
+            vault.set_passphrase(
+                getpass("New memory passphrase (12+ characters): "),
+                getpass("Repeat passphrase: "),
+            )
+            print(
+                "Portable memory passphrase saved. Automatic unlock is active for this account."
+            )
         elif args.unlock:
             from getpass import getpass
 
-            vault.unlock(getpass("Memory transfer key: "))
+            vault.unlock(
+                getpass(
+                    "Memory passphrase: "
+                    if vault.has_passphrase()
+                    else "Memory transfer key: "
+                )
+            )
         else:
             print(json.dumps(memory(root, clear=args.clear), indent=2))
     elif name == "map":

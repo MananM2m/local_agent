@@ -26,15 +26,15 @@ Run `.\mananbot.cmd download` **only when ready to go online**. It checks instal
 
 ## Moving memory alone
 
-Before moving to another Windows account or PC, open **Project history → Show transfer key** on the original PC. Keep the transfer key private and separate. Close both copies of mananbot, including CLI jobs and editor servers. Move only `.mananbot\memory.mbot` to the same relative location in the other installation. Back up any existing destination file first. Open the destination app. The original Windows account can unlock automatically. On a new account, enter the key once to enable automatic unlock there. Without the key or access to the original account, encrypted memories cannot be recovered. For a fresh start, close the app and remove the file. This does not erase other copies or backups.
+On the original PC, open **Project history → Set passphrase**. Choose a private passphrase of at least 12 characters. Use **Change passphrase** to rotate it later. Each change replaces the key for this file. Earlier backups keep their previous credentials. Until a passphrase is set, the app supplies a generated key under **Show transfer key**. Close both copies of mananbot, including CLI jobs and editor servers. Move only `.mananbot\memory.mbot` to the same relative location in the other installation. Back up any existing destination file first. Open the destination app. The original Windows account can unlock automatically. On a new account, enter the passphrase or generated key once to enable automatic unlock there. This moves automatic unlock to that account for that copy. Without the passphrase, generated key or access to an account that unlocks the file, encrypted memories cannot be recovered. For a fresh start, close the app and remove the file. This does not erase other copies or backups.
 
 The file stores all opted-in project histories and symbol caches together. The installation folder follows the file. For a relocated external project, open its new folder, then select its old entry under **Project history → Relink moved project**. Relinking rebuilds the symbol map and refuses to overwrite another project's memory. Turning off memory pauses retrieval and updates. **Clear history** clears one project and keeps its opt-in setting.
 
-CLI equivalents are available in the installation folder. Never paste the transfer key into a chat or store it in a shell command.
+CLI equivalents are available in the installation folder. Enter secrets only in the private prompts. Never paste them into a chat or store them in a shell command.
 
 ```powershell
 .\mananbot.cmd history --list
-.\mananbot.cmd history --transfer-key
+.\mananbot.cmd history --set-passphrase
 .\mananbot.cmd history --unlock
 .\mananbot.cmd --root D:\dev\widget history --relink PROJECT_ID
 ```

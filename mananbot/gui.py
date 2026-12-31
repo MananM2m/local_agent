@@ -775,7 +775,9 @@ class Panel:
     def unlock_memory(self):
         code = simpledialog.askstring(
             "Unlock memory",
-            "Enter the transfer key shown in Project history on the original PC. Cancel to continue without memory.",
+            "Enter the memory passphrase to unlock on this account. Cancel to continue without memory."
+            if vault.has_passphrase()
+            else "Enter the transfer key shown in Project history on the original PC. Cancel to continue without memory.",
             show="*",
             parent=self.win,
         )
@@ -843,7 +845,42 @@ class Panel:
 
         row = bar(w, padx=12, pady=8)
         button(row, "Clear history", clear).pack(side="left")
-        button(row, "Show transfer key", show_key).pack(side="right")
+
+        def change_phrase():
+            if self.busy():
+                return messagebox.showinfo(
+                    "Active tasks", "Stop active tasks first.", parent=w
+                )
+            phrase = simpledialog.askstring(
+                "Memory passphrase",
+                "Enter a private passphrase of at least 12 characters. You will need it on another PC. This Windows account will still unlock automatically.",
+                show="*",
+                parent=w,
+            )
+            if phrase is None:
+                return
+            again = simpledialog.askstring(
+                "Memory passphrase", "Repeat the new passphrase.", show="*", parent=w
+            )
+            if again is None:
+                return
+            try:
+                vault.set_passphrase(phrase, again)
+            except Exception as exc:
+                return messagebox.showerror("Passphrase unchanged", str(exc), parent=w)
+            messagebox.showinfo(
+                "Memory protected",
+                "Passphrase verified. Previous keys no longer unlock this file. Backups still use their original keys.",
+                parent=w,
+            )
+            w.destroy()
+
+        protected = vault.has_passphrase()
+        button(
+            row, "Change passphrase" if protected else "Set passphrase", change_phrase
+        ).pack(side="right")
+        if not protected and entries:
+            button(row, "Show transfer key", show_key).pack(side="right", padx=8)
         choices = [key for key in entries if key != vault.identifier(p)]
         if choices:
             line = bar(w, padx=12, pady=8)

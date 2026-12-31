@@ -360,3 +360,26 @@ def test_memory_gui_after_transfer(panel, tmp_path, monkeypatch):
     assert panel.memory.get() and tmp_path in panel.manager.remember
     assert gui.workspace.memory(tmp_path)[0]["result"] == "retained"
     assert not gui.workspace.memory(original)
+
+
+def test_set_private_passphrase_from_history(panel, tmp_path):
+    panel.history()
+    dialog = next(w for w in panel.win.winfo_children() if isinstance(w, tk.Toplevel))
+    change = next(
+        btn
+        for frame in dialog.winfo_children()
+        for btn in frame.winfo_children()
+        if isinstance(btn, tk.Button) and btn["text"] == "Set passphrase"
+    )
+    with (
+        patch.object(
+            gui.simpledialog, "askstring", return_value="local private password"
+        ) as prompts,
+        patch.object(gui.messagebox, "showinfo") as info,
+    ):
+        change.invoke()
+    assert prompts.call_count == 2 and all(
+        c.kwargs["show"] == "*" for c in prompts.call_args_list
+    )
+    assert info.called and gui.vault.has_passphrase()
+    assert not dialog.winfo_exists()

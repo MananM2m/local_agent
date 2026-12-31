@@ -112,3 +112,51 @@ def test_concurrent_project_updates(root):
     assert not ws.memory(paths[0]) and len(ws.memory(paths[1])) == 12
     with pytest.raises(PermissionError):
         ws.safe(root, "memory.mbot")
+
+
+def test_custom_passphrase_and_rotation(root, monkeypatch):
+    first = "Test phrase one 🤖 and unicode"
+    second = "Another test passphrase!"
+    ws.memory(root, dict(goal="test project", result="retained"))
+    original_code = vault.transfer_key()
+    with pytest.raises(ValueError):
+        vault.set_passphrase(first, "mistyped")
+    assert not vault.has_passphrase()
+    vault.set_passphrase(first, first)
+    assert vault.has_passphrase()
+    assert first.encode() not in vault.location().read_bytes()
+    assert ws.memory(root)[0]["result"] == "retained"
+    ws.memory(root, dict(goal="added", result="second"))
+    with pytest.raises(ValueError):
+        vault.transfer_key()
+    with pytest.raises(vault.Locked):
+        vault.unlock(original_code)
+    vault.unlock(first)
+    vault.set_passphrase(second, second)
+    before = vault.location().read_bytes()
+    with pytest.raises(vault.Locked):
+        vault.unlock(first)
+    assert before == vault.location().read_bytes()
+    protect, decrypt = ws.protect, ws.decrypt
+
+    def other(raw):
+        if not raw.startswith(b"other"):
+            raise ValueError()
+        return decrypt(raw[5:])
+
+    monkeypatch.setattr(ws, "protect", lambda raw: b"other" + protect(raw))
+    monkeypatch.setattr(ws, "decrypt", other)
+    with pytest.raises(vault.Locked):
+        vault.catalog()
+    vault.unlock(second)
+    assert len(ws.memory(root)) == 2
+    ws.memory(root, clear=True)
+    assert vault.has_passphrase() and not ws.memory(root)
+
+
+def test_custom_passphrase_before_first_task(root):
+    vault.set_passphrase("valid example phrase", "valid example phrase")
+    vault.opt_in(root, True)
+    assert vault.has_passphrase() and vault.enabled() == {root}
+    vault.location().unlink()
+    assert not vault.has_passphrase() and not vault.enabled()

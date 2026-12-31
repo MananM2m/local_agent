@@ -16,6 +16,37 @@ from .store import ROOT
 
 LIMIT = 64 * 1024 * 1024
 MAGIC = b"mananbot-memory-v1\n"
+PASSPHRASE = b"mananbot-memory-v2\n"
+
+
+def derive(phrase, salt):
+    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+
+    return Scrypt(salt=salt, length=32, n=2**16, r=8, p=1).derive(
+        phrase.encode("utf-8")
+    )
+
+
+def has_passphrase():
+    with guard():
+        return (read_bytes() or b"").startswith(PASSPHRASE)
+
+
+def set_passphrase(phrase, confirmation):
+    if phrase != confirmation:
+        raise ValueError("Passphrases do not match")
+    if len(phrase.strip()) < 12:
+        raise ValueError("Use at least 12 characters.")
+    with guard():
+        raw = read_bytes()
+        data = decode(raw)[0] if raw is not None else {}
+        salt = secrets.token_bytes(16)
+        out = encode(data, (derive(phrase, salt), salt))
+        if decode(out)[0] != data or decode(out, phrase)[0] != data:
+            raise RuntimeError("Cannot verify the new passphrase")
+        if read_bytes() != raw:
+            raise RuntimeError("Memory changed during update")
+        save(out)
 
 
 class Locked(ValueError):
@@ -25,15 +56,16 @@ class Locked(ValueError):
 def encode(data, secret):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    key = secret or secrets.token_bytes(32)
+    key, salt = secret or (secrets.token_bytes(32), b"")
+    header = PASSPHRASE + salt if salt else MAGIC
     nonce = secrets.token_bytes(12)
     wrapped = ws.protect(key)
     return (
-        MAGIC
+        header
         + len(wrapped).to_bytes(4)
         + wrapped
         + nonce
-        + AESGCM(key).encrypt(nonce, pack(data), MAGIC)
+        + AESGCM(key).encrypt(nonce, pack(data), header)
     )
 
 
@@ -41,32 +73,38 @@ def decode(raw, code=None):
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    if not raw.startswith(MAGIC):
+    if raw.startswith(PASSPHRASE):
+        salt = raw[len(PASSPHRASE) : len(PASSPHRASE) + 16]
+        header = PASSPHRASE + salt
+    elif raw.startswith(MAGIC):
+        salt, header = b"", MAGIC
+    else:
         raise ValueError("Unrecognized memory file. It was left untouched.")
-    pos = len(MAGIC)
+    pos = len(header)
     size = int.from_bytes(raw[pos : pos + 4])
     end = pos + 4 + size
     if not 1 <= size <= 16384 or end + 28 >= len(raw):
         raise ValueError("Incomplete memory file")
     try:
-        key = (
-            ws.decrypt(raw[pos + 4 : end])
-            if code is None
-            else base64.urlsafe_b64decode(code.strip().encode("ascii") + b"===")
-        )
+        if code is None:
+            key = ws.decrypt(raw[pos + 4 : end])
+        elif salt:
+            key = derive(code, salt)
+        else:
+            key = base64.urlsafe_b64decode(code.strip().encode("ascii") + b"===")
         if len(key) != 32:
             raise ValueError("Invalid key length")
     except Exception as exc:
         raise Locked(
-            "Enter the memory transfer key from the original installation."
+            "Unlock the file with the original memory passphrase or transfer key."
         ) from exc
     try:
-        blob = AESGCM(key).decrypt(raw[end : end + 12], raw[end + 12 :], MAGIC)
+        blob = AESGCM(key).decrypt(raw[end : end + 12], raw[end + 12 :], header)
     except InvalidTag:
         raise Locked(
-            "Wrong memory transfer key or damaged file. File unchanged."
+            "Wrong passphrase, invalid transfer key or damaged file. File unchanged."
         ) from None
-    return unpack(blob), key
+    return unpack(blob), (key, salt)
 
 
 def transfer_key():
@@ -74,7 +112,11 @@ def transfer_key():
         raw = read_bytes()
         if raw is None:
             raise ValueError("No saved memory yet.")
-        key = decode(raw)[1]
+        key, salt = decode(raw)[1]
+        if salt:
+            raise ValueError(
+                "Use your custom passphrase. You can change it from Project history."
+            )
         return base64.urlsafe_b64encode(key).decode().rstrip("=")
 
 
@@ -201,7 +243,7 @@ def store(write=False):
         if write:
             if read_bytes() != raw:
                 raise RuntimeError("Memory changed during update")
-            if data:
+            if data or (secret and secret[1]):
                 save(encode(data, secret))
             elif raw is not None:
                 location().unlink()
