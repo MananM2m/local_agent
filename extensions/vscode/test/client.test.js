@@ -47,24 +47,23 @@ test('directory boundary', () => {
 });
 
 test('uses fixed loopback, local credential and refuses redirects', async t => {
-  const old = process.env.LOCALAPPDATA;
-  process.env.LOCALAPPDATA = 'C:\\Temp';
-  t.after(() => {
-    if (old === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = old;
-  });
+  t.mock.method(fs, 'realpath', async p => p);
   t.mock.method(fs, 'readFile', async p => {
     assert.match(p,/mananbot[\\/]api.token$/);
-    return 'test-token\n';
+    return 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n';
   });
   const send = t.mock.method(http, 'request', (opts, cb) => {
     assert.equal(opts.hostname, '127.0.0.1');
     assert.equal(opts.port, 8765);
-    assert.equal(opts.headers.Authorization, 'Bearer test-token');
+    assert.equal(opts.headers.Authorization, 'Bearer xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx');
     const req = new EventEmitter();
     req.end = () => cb(Object.assign(Readable.from([]), {statusCode:302}));
     return req;
   });
-  await assert.rejects(createClient().submit('folder', 'question', true), /302/);
+  await assert.rejects(createClient(undefined, () => 'C:\\Temp').submit('folder', 'question', true), /302/);
   assert.equal(send.mock.callCount(), 1);
+});
+
+test('no credential lookup before installation is selected', async () => {
+  await assert.rejects(createClient().submit('folder', 'question', true), /Choose Installation/);
 });

@@ -5,12 +5,18 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 // Deliberately avoid configurable hosts, proxy discovery and redirect handling.
-async function request(route, body) {
-  const base = process.env.LOCALAPPDATA;
-  if (!base || !/^[A-Za-z]:[\\/]/.test(base)) throw Error('Local Windows profile required.');
-  const token = (await fs.readFile(path.join(base, 'mananbot', 'api.token'), 'utf8')
+async function request(route, body, folder) {
+  if (typeof folder !== 'string' || !/^[A-Za-z]:[\\/]/.test(folder)) {
+    throw Error('Run mananbot: Choose Installation Folder first.');
+  }
+  const tokenPath = path.join(folder, '.mananbot', 'api.token');
+  const resolved = await fs.realpath(tokenPath).catch(() => {
+    throw Error('Enable VS Code API and choose the installation folder.');
+  });
+  if (path.relative(tokenPath, resolved)) throw Error('Token links are unsupported.');
+  const token = (await fs.readFile(resolved, 'utf8')
     .catch(() => { throw Error('Start the mananbot API to create its local token.'); })).trim();
-  if (!/^[\x21-\x7e]{1,4096}$/.test(token)) throw Error('Invalid local token.');
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error('Invalid local token.');
   return new Promise((resolve, reject) => {
     const req = http.request({
       hostname: '127.0.0.1', port: 8765, path: route,
@@ -42,7 +48,8 @@ async function request(route, body) {
   });
 }
 
-function createClient(send = request) {
+function createClient(transport, getFolder) {
+  const send = transport || ((route, body) => request(route, body, getFolder?.()));
   return {
     async submit(root, prompt, readOnly) {
       const task = await send('/tasks', {root, prompt, read_only: readOnly});

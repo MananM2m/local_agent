@@ -1,5 +1,7 @@
 # mananbot for VS Code
 
+Enable **VS Code API** in mananbot. In VS Code, run **mananbot: Choose Installation Folder** and select the `local_agent` folder containing `.mananbot`. The extension saves this folder in its local user state. It ignores project settings. Repeat this step after moving mananbot.
+
 Use a local mananbot task server from a trusted Windows folder. This extension runs without runtime package dependencies. Start mananbot with its API enabled, add your workspace to its allowed projects and open the Command Palette. Enter `mananbot` to find these commands.
 
 - **Delegate Workspace Task** submits your instructions with the current workspace folder. Check the mananbot GUI for permission requests. Agents can use tools and change files under the permissions you grant.
@@ -11,4 +13,4 @@ Use a local mananbot task server from a trusted Windows folder. This extension r
 
 Ask, edit and diagnostic prompts use read-only mode. Cancel an active task using its progress notification. Closing VS Code can leave an agent running. Check the GUI to confirm its status.
 
-The extension reads the bearer token from `%LOCALAPPDATA%\mananbot\api.token` and sends requests only to `127.0.0.1:8765`. Use trusted workspaces and a trusted server. Keep secrets out of prompts and selections. Answers and task events may appear in local logs. The extension does not automatically upload an entire file or repository.
+The extension reads the bearer token from `local_agent\.mananbot\api.token` and sends requests only to `127.0.0.1:8765`. Use trusted workspaces and a trusted server. Keep secrets out of prompts and selections. Answers and task events may appear in local logs. The extension does not automatically upload an entire file or repository.

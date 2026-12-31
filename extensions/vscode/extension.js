@@ -9,7 +9,28 @@ const {createClient, parseEdit, inside} = require('./client');
 
 const {window, workspace, commands, Uri} = vscode;
 
-function activate(context, client = createClient()) {
+function activate(context, client = createClient(undefined, () => context.globalState.get('installation'))) {
+  async function chooseInstallation() {
+    if (!workspace.isTrusted || vscode.env.remoteName) throw Error('Open a trusted local window.');
+    const [folder] = await window.showOpenDialog({
+      title: 'Select the local_agent folder containing .mananbot',
+      openLabel: 'Choose mananbot installation',
+      canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
+    }) || [];
+    if (!folder) return;
+    if (folder.scheme !== 'file' || !/^[A-Za-z]:[\\/]/.test(folder.fsPath)) {
+      throw Error('Choose a local Windows installation folder.');
+    }
+    const installation = await realpath(folder.fsPath);
+    if (!/^[A-Za-z]:[\\/]/.test(installation)) throw Error('Network folders are unsupported.');
+    const token = path.join(installation, '.mananbot', 'api.token');
+    const resolved = await realpath(token).catch(() => {
+      throw Error('Enable VS Code API in mananbot, then choose the installation folder.');
+    });
+    if (path.relative(token, resolved)) throw Error('Token links are unsupported.');
+    await context.globalState.update('installation', installation);
+    window.showInformationMessage('mananbot installation selected.');
+  }
   const log = window.createOutputChannel('mananbot');
   const chats = new Map();
   const previews = new Map();
@@ -22,10 +43,10 @@ function activate(context, client = createClient()) {
   async function run(folder, root, prompt, readOnly) {
     return window.withProgress({
       location: vscode.ProgressLocation.Notification, cancellable: true,
-      title: 'mananbot Â· ' + folder.name,
+      title: 'mananbot · ' + folder.name,
     }, async (progress, cancel) => {
       const id = await client.submit(root, prompt, readOnly);
-      const label = '[' + folder.name + ' Â· ' + id.slice(0, 8) + '] ';
+      const label = '[' + folder.name + ' · ' + id.slice(0, 8) + '] ';
       active.add(id);
       log.appendLine(label + 'Submitted');
       const stop = () => {
@@ -46,7 +67,7 @@ function activate(context, client = createClient()) {
           while (overlap && !previous.slice(-overlap).every((s, i) => s === events[i])) overlap--;
           for (const event of events.slice(overlap)) log.appendLine(label + event);
           previous = events;
-          progress.report({message: state.status + ' Â· ' + (events.at(-1) || 'Check the GUI for approvals').slice(0, 100)});
+          progress.report({message: state.status + ' · ' + (events.at(-1) || 'Check the GUI for approvals').slice(0, 100)});
           if (state.status === 'cancelled') return;
           if (state.status === 'failed') {
             log.appendLine(label + 'Failed\n' + state.result);
@@ -84,7 +105,7 @@ function activate(context, client = createClient()) {
     if (!/^[A-Za-z]:[\\/]/.test(root)) throw Error('Network folders are unsupported.');
     if (mode === 'delegate') {
       const task = await window.showInputBox({
-        title: 'Delegate to mananbot Â· ' + root, prompt: 'Agents can use project tools. Review approvals in the GUI.',
+        title: 'Delegate to mananbot · ' + root, prompt: 'Agents can use project tools. Review approvals in the GUI.',
         placeHolder: 'Describe the task',
       });
       if (!task?.trim()) return;
@@ -109,7 +130,7 @@ function activate(context, client = createClient()) {
     const editing = mode === 'edit';
     if (editing && !source) throw Error('Select code to edit.');
     const question = await window.showInputBox({
-      title: (editing ? 'Edit selection' : 'Ask mananbot') + ' Â· ' + folder.name,
+      title: (editing ? 'Edit selection' : 'Ask mananbot') + ' · ' + folder.name,
       prompt: 'Includes ' + source.length + ' selected characters.' + (editing ? ' Preview before applying.' : ' Includes recent chat in this folder.'),
     });
     if (!question?.trim()) return;
@@ -119,7 +140,9 @@ function activate(context, client = createClient()) {
       const current = 'User: ' + query + '\n';
       log.show(true);
       log.appendLine('[' + folder.name + '] ' + question);
-      const answer = await run(folder, root, history.join('').slice(-8000) + current, true);
+      const budget = Math.min(8000, 18000 - current.length);
+      const prior = budget > 0 ? history.join('').slice(-budget) : '';
+      const answer = await run(folder, root, prior + current, true);
       if (answer) chats.set(root, [...history, current + 'Assistant: ' + answer + '\n'].slice(-4));
       return;
     }
@@ -133,7 +156,7 @@ function activate(context, client = createClient()) {
     const original = document.getText();
     previews.set(preview.toString(), original.slice(0, document.offsetAt(selection.start)) +
       replacement + original.slice(document.offsetAt(selection.end)));
-    await commands.executeCommand('vscode.diff', uri, preview, 'mananbot Â· Review ' + path.basename(uri.fsPath), {preview: true});
+    await commands.executeCommand('vscode.diff', uri, preview, 'mananbot · Review ' + path.basename(uri.fsPath), {preview: true});
     const decision = await window.showInformationMessage('Apply the highlighted replacement?', 'Apply edit', 'Discard');
     if (decision !== 'Apply edit') return;
     const target = await window.showTextDocument(document);
@@ -144,10 +167,11 @@ function activate(context, client = createClient()) {
 
   function register(name, fn) {
     context.subscriptions.push(commands.registerCommand('mananbot.' + name, async () => {
-      try { await fn(); } catch (err) { window.showErrorMessage('mananbot Â· ' + err.message); }
+      try { await fn(); } catch (err) { window.showErrorMessage('mananbot · ' + err.message); }
     }));
   }
   for (const mode of ['delegate', 'diagnose', 'ask', 'edit']) register(mode, () => execute(mode));
+  register('configure', chooseInstallation);
   register('logs', () => log.show());
   register('clear', () => { chats.clear(); log.clear(); });
 }

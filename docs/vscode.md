@@ -1,5 +1,7 @@
 # VS Code integration
 
+Enable **VS Code API** in mananbot. In VS Code, run **mananbot: Choose Installation Folder** and select the `local_agent` folder containing `.mananbot`. The extension saves this folder in its local user state. It ignores project settings. Repeat this step after moving mananbot.
+
 Open a trusted local Windows project in VS Code 1.92+ with mananbot running and its API enabled. Add the selected project in mananbot. Use the Command Palette and search for `mananbot`. For command descriptions, see the [extension guide](../extensions/vscode/README.md).
 
 ## Build and install
@@ -17,7 +19,7 @@ Reload any open VS Code windows after installing a new build. To uninstall, run 
 
 ## Protocol and boundaries
 
-The extension uses Node's HTTP client with a fixed IPv4 loopback address on port 8765. It reads `%LOCALAPPDATA%\mananbot\api.token` for every request. It does not accept a server URL from workspace settings and does not follow redirects. Keep that port reserved for the trusted server. A local process impersonating it or another extension running under your user account could read the token. The extension requires local Windows folders and rejects Remote, WSL and virtual workspaces. To use WSL tools, open the project locally and invoke them through mananbot.
+The extension uses Node's HTTP client with a fixed IPv4 loopback address on port 8765. It reads `local_agent\.mananbot\api.token` for every request. It does not accept a server URL from workspace settings and does not follow redirects. Keep that port reserved for the trusted server. A local process impersonating it or another extension running under your user account could read the token. The extension requires local Windows folders and rejects Remote, WSL and virtual workspaces. To use WSL tools, open the project locally and invoke them through mananbot.
 
 `POST /tasks` includes an absolute folder path in `root`, a `prompt`, and a `read_only` flag. Read-only submissions require a compatible server that enforces the flag and acknowledges it with `read_only: true`. The client polls `GET /tasks/{id}` during a task. Cancelling requests `POST /tasks/{id}/cancel`. Review or stop the task in the GUI if connectivity fails.
 
@@ -30,3 +32,11 @@ The extension uses Node's HTTP client with a fixed IPv4 loopback address on port
 5. Clear the chat and task log. This affects the VS Code window only.
 
 `npm.cmd test` runs the Node test suite with simulated VS Code commands and API responses. It does not start a model or use your real token.
+
+## Local API for other editors
+
+Alternatively start the server from the installation directory with `.\.venv\Scripts\python.exe -m mananbot --root C:\path\to\project serve`. Review approvals in this terminal. Run only one server at a time.
+
+The bearer token rotates each time the API starts. Keep the installation directory private. Any process with the token can submit tasks to any currently authorized project and access tasks created through this API session if it knows their IDs. The API rejects browser-origin requests. GUI-only tasks and chat completions are excluded from the task endpoints. Disabling the API does not cancel previously submitted workspace tasks.
+
+For local clients with basic OpenAI-compatible support, use `http://127.0.0.1:8765/v1` and model `mananbot`. Send the file's contents as a bearer token. `GET /v1/models` lists the local routing alias. `POST /v1/chat/completions` accepts plain text messages in non-streaming mode. The server flattens the role and content pairs into one prompt, disables tools and project memory, and associates this request with the alphabetically first authorized project. Other generation parameters are ignored. The prompt limit is 18,000 characters and the completion timeout is ten minutes.

@@ -3,7 +3,7 @@
   "displayName": "mananbot",
   "description": "Delegate work to local agents, review selection edits and discuss diagnostics on your PC.",
   "publisher": "mananm2m",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "UNLICENSED",
   "engines": {
@@ -64,6 +64,11 @@
         "command": "mananbot.clear",
         "category": "mananbot",
         "title": "Clear Chat and Task Log"
+      },
+      {
+        "command": "mananbot.configure",
+        "category": "mananbot",
+        "title": "Choose Installation Folder"
       }
     ],
     "menus": {
