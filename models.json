@@ -1,0 +1,76 @@
+{
+  "llama-b13851-bin-win-cuda-12.4-x64": {
+    "folder": "llama",
+    "size": 393162321,
+    "sha": "ef9af3207751b27d7c1950250b62385859fe26711dd9f3bb1b64fb9cf3ecc3fc",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13851/llama-b13851-bin-win-cuda-12.4-x64.zip"
+  },
+  "cudart-llama-bin-win-cuda-12.4-x64": {
+    "folder": "llama",
+    "size": 391443627,
+    "sha": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13851/cudart-llama-bin-win-cuda-12.4-x64.zip"
+  },
+  "worker": {
+    "repo": "mradermacher/Huihui-Qwen3-4B-Instruct-2507-abliterated-GGUF",
+    "file": "Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf",
+    "rev": "c9e90669eeb205d5af35c28a3e9983fc9293c2ec",
+    "size": 2497281312,
+    "sha": "b1324e2f1bd2e0610d591f54f93e38d90b187f69d1f215f4cace349eade678d7"
+  },
+  "coder": {
+    "repo": "bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF",
+    "file": "Qwen2.5-Coder-7B-Instruct-abliterated-Q4_K_M.gguf",
+    "rev": "a416f57ecabe9841551055493e6945895e54e135",
+    "size": 4683074400,
+    "sha": "fdf02c16fb654ff60b2c30f1e91573ebc603a7084df3449df89120dca2b18170"
+  },
+  "vision": {
+    "repo": "noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF",
+    "file": "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf",
+    "rev": "0e204140ef43727fb4ee4d4bbd88c948c64719df",
+    "size": 2497282240,
+    "sha": "9789bbc02e77bf3b9cfe7b54a6b212a1e8904ffc77df61243353a05fcb203167"
+  },
+  "projector": {
+    "repo": "noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF",
+    "file": "mmproj-F16.gguf",
+    "rev": "0e204140ef43727fb4ee4d4bbd88c948c64719df",
+    "size": 836180576,
+    "sha": "3aedbce332390ff9c4bac496d76490d8c27e4c86b57bed9039d584853a7bfa78"
+  },
+  "architect": {
+    "repo": "RootMonsteR/Qwen3-14B-Abliterated-GGUF",
+    "file": "qwen3-14b-abliterated-Q4_K_M.gguf",
+    "rev": "aad7bb258333fa83991acef39e31a97677eb711b",
+    "size": 9001753792,
+    "sha": "c74b5bcfcf7d4c9386075cde43fd7a4580c602b46b90ad01d7fc58b696748bbb"
+  },
+  "sd-master-400a530-bin-win-vulkan-x64": {
+    "folder": "sd",
+    "size": 23999917,
+    "sha": "8deed846e8ca3d3aff009f64bbde37b23719b9484e8fd091382640bfecce694a",
+    "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1352-400a530/sd-master-400a530-bin-win-vulkan-x64.zip"
+  },
+  "image": {
+    "repo": "chatrlabs/ChatrXL-Uncensored",
+    "file": "chatrxl-uncensored-dmd2-fp16.safetensors",
+    "rev": "6f42557f7496779b69941e106cb44bf1740cef09",
+    "size": 6938040416,
+    "sha": "6fee0811a7fd8bc8a0fdca0f7d9b2ab3c952a889f69287e0e669cc72dde1c434"
+  },
+  "audio": {
+    "repo": "maternion/LFM3-Audio-2B-Heretic2-Abliterated-GGUF",
+    "file": "LFM3-Audio-2B-Q4_K_M.gguf",
+    "rev": "8c9ebe618e11167abaaa85e7648ecf8bdb233a85",
+    "size": 1099625536,
+    "sha": "78cf8b57d06eb8e09f73b122c84773bd04ac9a49dc7123e29db874faf2d6929d"
+  },
+  "audio_projector": {
+    "repo": "maternion/LFM3-Audio-2B-Heretic2-Abliterated-GGUF",
+    "file": "LFM3-Audio-2B-mmproj-BF16.gguf",
+    "rev": "8c9ebe618e11167abaaa85e7648ecf8bdb233a85",
+    "size": 570846176,
+    "sha": "43bdcd152d8fa5edb7705f4f66ec05f9dfebc1aa74e0a3c9e74201eb68b1612f"
+  }
+}

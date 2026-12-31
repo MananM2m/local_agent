@@ -1,0 +1,94 @@
+{
+  "name": "mananbot",
+  "displayName": "mananbot",
+  "description": "Delegate work to local agents, review selection edits and discuss diagnostics on your PC.",
+  "publisher": "mananm2m",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.92.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "package": "npx --yes --ignore-scripts @vscode/vsce@4.1.1 package --skip-license --no-dependencies --allow-missing-repository --out mananbot.vsix"
+  },
+  "files": [
+    "extension.js",
+    "client.js",
+    "README.md"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "mananbot.ask",
+        "category": "mananbot",
+        "title": "Ask About Code"
+      },
+      {
+        "command": "mananbot.delegate",
+        "category": "mananbot",
+        "title": "Delegate Workspace Task"
+      },
+      {
+        "command": "mananbot.edit",
+        "category": "mananbot",
+        "title": "Edit Selection with Diff Review"
+      },
+      {
+        "command": "mananbot.diagnose",
+        "category": "mananbot",
+        "title": "Explain File Diagnostics"
+      },
+      {
+        "command": "mananbot.logs",
+        "category": "mananbot",
+        "title": "Show Task Log"
+      },
+      {
+        "command": "mananbot.clear",
+        "category": "mananbot",
+        "title": "Clear Chat and Task Log"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "mananbot.edit",
+          "when": "resourceScheme == file && isWorkspaceTrusted && editorHasSelection && !editorReadonly",
+          "group": "mananbot@0"
+        },
+        {
+          "command": "mananbot.ask",
+          "when": "resourceScheme == file && isWorkspaceTrusted",
+          "group": "mananbot@1"
+        },
+        {
+          "command": "mananbot.diagnose",
+          "when": "resourceScheme == file && isWorkspaceTrusted",
+          "group": "mananbot@2"
+        },
+        {
+          "command": "mananbot.delegate",
+          "when": "resourceScheme == file && isWorkspaceTrusted",
+          "group": "mananbot@3"
+        }
+      ]
+    }
+  }
+}
