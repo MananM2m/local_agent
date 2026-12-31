@@ -312,3 +312,27 @@ def test_tab_switch_rechecks_tasks_after_api_shutdown(panel, tmp_path):
         busy.assert_called_once()
     assert panel.api is None and panel.tabs.index("current") == 0
     assert panel.project == tmp_path and not panel.maintenance
+
+
+def test_clear_maintenance_keeps_project_and_draft(panel, tmp_path, monkeypatch):
+    monkeypatch.setattr(gui, "ROOT", tmp_path)
+    normal = Task(tmp_path, "project prompt")
+    m1 = Task(tmp_path, "first question", maintenance=True)
+    m2 = Task(tmp_path, "second question", maintenance=True)
+    for task in (normal, m1, m2):
+        task.status = "done"
+        task.result = "reply to " + task.prompt
+        panel.manager.tasks[task.id] = task
+    panel.manager.maintenance_history.append(("first", "reply"))
+    panel.prompt.insert("1.0", "unsent project draft")
+    change_tab(panel, 1)
+    content = panel.log.get("1.0", "end")
+    assert "project prompt" not in content
+    assert content.index("reply to first question") < content.index("second question")
+    with patch.object(gui.messagebox, "askyesno", return_value=True):
+        panel.context_button.invoke()
+    assert not panel.manager.maintenance_history and not panel.taskkeys
+    assert "first question" not in panel.log.get("1.0", "end")
+    assert list(panel.manager.tasks) == [normal.id]
+    change_tab(panel, 0)
+    assert panel.prompt.get("1.0", "end-1c") == "unsent project draft"

@@ -322,6 +322,8 @@ class Panel:
         ]:
             widget = button(side, name, fn)
             widget.pack(fill="x", padx=16, pady=3)
+            if fn == self.inventory:
+                self.context_button = widget
             if fn in (self.open, self.history):
                 self.project_controls.append(widget)
         self.queue_title = label(side, "TASKS", DIM, MONO)
@@ -480,6 +482,10 @@ class Panel:
             self.restricted.get(),
         )
         self.maintenance = maintenance
+        self.context_button.configure(
+            text="Clear maintenance chat" if maintenance else "USB inventory",
+            command=self.clear_maintenance if maintenance else self.inventory,
+        )
         # Keep the API allowlist unchanged, even if the project is mananbot itself.
         self.project = ROOT if maintenance else next(iter(self.manager.roots))
         self.title["text"] = "Review required" if maintenance else self.project.name
@@ -500,6 +506,33 @@ class Panel:
         self.welcome()
         self.refresh_tasks()
         self.prompt.focus_set()
+
+    def clear_maintenance(self):
+        if not self.maintenance:
+            return
+        if self.busy():
+            messagebox.showinfo(
+                "Active tasks",
+                "Finish or stop active tasks before clearing this chat.",
+                parent=self.win,
+            )
+            return
+        if not messagebox.askyesno(
+            "Clear maintenance chat",
+            "Forget this chat and its activity logs, including displayed undo IDs? Saved files and checkpoints will remain.",
+            parent=self.win,
+        ):
+            return
+        for task in self.manager.tasks.copy().values():
+            if task.maintenance:
+                self.manager.tasks.pop(task.id, None)
+        self.manager.maintenance_history.clear()
+        self.clear_files()
+        self.prompt.delete("1.0", "end")
+        self.details.set(False)
+        self.latest = self.revision = self.taskrev = None
+        self.welcome()
+        self.refresh_tasks()
 
     def welcome(self):
         display(
@@ -959,17 +992,35 @@ class Panel:
             and y2 < 0.99
         )
         self.revision = new
-        display(self.log, task_text(t, self.details.get()))
-        if not self.details.get():
-            self.log.tag_add("user", "1.0", "1.end")
-            if t.status == "done":
-                # Derive the reply position from the submitted request, never a marker in its text.
-                line = t.prompt.count("\n") + 4
-                if getattr(t, "attachments", ()):
-                    line += len(t.attachments) + 2
-                self.log.tag_add("speaker", f"{line}.0", f"{line}.end")
-                if not preserve and self.log.yview()[0] > 0:
-                    self.log.yview(f"{line}.0")
+        if self.details.get():
+            display(self.log, task_text(t, True))
+        else:
+            turns = [t]
+            if self.maintenance:
+                previous = tasks[
+                    next((i for i, item in enumerate(tasks) if item is t), len(tasks))
+                    + 1 :
+                ]
+                turns = list(
+                    reversed([old for old in previous if old.status in FINAL][:4])
+                ) + [t]
+            messages = [task_text(item) for item in turns]
+            display(self.log, "\n\n".join(messages))
+            start = 1
+            for item, msg in zip(turns, messages):
+                self.log.tag_add("user", f"{start}.0", f"{start}.end")
+                if item.status == "done":
+                    line = start + item.prompt.count("\n") + 3
+                    if item.attachments:
+                        line += len(item.attachments) + 2
+                    self.log.tag_add("speaker", f"{line}.0", f"{line}.end")
+                    if (
+                        item is t
+                        and not preserve
+                        and self.log.dlineinfo(f"{line}.0") is None
+                    ):
+                        self.log.yview(f"{line}.0")
+                start += msg.count("\n") + 2
         if preserve:
             self.log.yview_moveto(y1)
 

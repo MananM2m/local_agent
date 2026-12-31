@@ -120,7 +120,7 @@ GATE = (
     """DELIVER as the front agent. """
     + RULES
     + """
-The supervisor has approved a candidate. Authorize delivery unchanged if relevant to this request. Reject unrelated outputs. Do not rewrite the approved artifact."""
+The senior supervisor already verified the files and approved the result. Set deliver to true to relay the approved response unchanged. Use false only if it belongs to a completely different task. Do not grade again."""
 )
 
 

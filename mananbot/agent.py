@@ -38,6 +38,7 @@ class Task:
     pause: threading.Event = field(default_factory=threading.Event)
     tokens: int = 0
     edits: list[str] = field(default_factory=list)
+    settings: dict[str, object] = field(default_factory=dict)
     revisions: dict = field(default_factory=dict)
     exits: list[int] = field(default_factory=list)
     max_steps: int = 10
@@ -218,8 +219,9 @@ class Manager:
         return (
             "You maintain mananbot itself. Read existing code before editing. Use map/search to locate source. "
             "routing.json sets max_depth, max_reasoning, max_output_tokens, max_attempts. permissions.json sets boolean controls. "
-            "Read the actual files before suggesting changes. No execution or changing permissions through tools. "
-            "Edit configuration only if explicitly requested. Source changes require restart. Do not invent test results."
+            "Use the setting tool for permission and routing changes. Current file excerpts count as reads. "
+            "True permits asking for access, never bypasses approvals. No commands, PC control or hardware access. "
+            "Only change settings if asked in the current message. Config changes take effect on the next task without restart. Only Python code changes require restart. Do not invent test results."
         )
 
     def consent(self, t, title, detail):
@@ -250,17 +252,25 @@ class Manager:
         history = []
         t.revisions.clear()
         if not pc:
-            for name in dict.fromkeys(
-                re.findall(r"[\w./-]+\.[a-zA-Z0-9]{1,9}\b", goal)
-            ):
-                if len(history) >= 3:
+            names = re.findall(r"[\w./-]+\.[a-zA-Z0-9]{1,9}\b", goal)
+            if t.maintenance:
+                names = ["permissions.json", "routing.json", *names]
+            for name in dict.fromkeys(names):
+                if len(history) >= (5 if t.maintenance else 3):
                     break
                 try:
                     body = ws.read(t.root, name, revisions=t.revisions)
                     history.append("Current file " + name + ":\n" + body[:2400])
+                    if t.maintenance:
+                        t.evidence.append(history[-1][:900])
                 except (ValueError, OSError):
                     pass
         system = SYSTEM + "\n" + TOOLS
+        if t.maintenance:
+            system += (
+                '\n{"tool":"setting","name":"desktop","value":false} (example). Change a single existing boolean or numeric setting by key. '
+                "Use this for requested permission or routing changes. For questions, use finish with the facts already read."
+            )
         if pc:
             system = (
                 SYSTEM
@@ -351,13 +361,22 @@ class Manager:
                         seen[key] = seen.get(key, 0) + 1
                         continue
                 seen[key] = seen.get(key, 0) + 1
+                if (
+                    seen[key] == 2
+                    and not pc
+                    and tool in ("list", "map", "read", "search")
+                ):
+                    history.append(
+                        "Already checked. Use the observed evidence to finish, edit, or try a different query. Do not repeat."
+                    )
+                    continue
                 if seen[key] >= 3 and not pc:
                     raise RuntimeError("Stopped repeated tool call")
                 t.log(
                     "  "
                     + str(tool)
                     + " "
-                    + str(a.get("path", a.get("action", "")))[:180]
+                    + str(a.get("path", a.get("name", a.get("action", ""))))[:180]
                 )
                 if pc:
                     if tool != "desktop":
@@ -388,15 +407,15 @@ class Manager:
                         t.evidence.append(
                             tool + " " + str(a.get("path", "")) + ": " + str(out)[:1000]
                         )
-                if tool in ("write", "edit", "append", "shell", "generate", "device"):
-                    t.log(str(out)[:320])
+                if tool in ("write", "edit", "append", "setting", "shell", "device"):
+                    t.log(str(out).split("\nVerified settings")[0][:320])
                 history.append(
                     raw[:450]
                     + "\nResult: "
                     + (str(out)[:7600] or "No matches. Do not repeat the same request.")
                     + (
                         "\nChange saved successfully. Do not repeat it. Finish if the task is complete."
-                        if tool in ("write", "edit", "append")
+                        if tool in ("write", "edit", "append", "setting")
                         else ""
                     )
                 )
@@ -417,6 +436,38 @@ class Manager:
         ):
             raise PermissionError("Tool disallowed by task permissions")
         root = t.root
+        if tool == "setting":
+            if not t.maintenance or root != ROOT:
+                raise PermissionError("Only available in Maintain mananbot")
+            name = a["name"]
+            filename = (
+                "permissions.json" if name in access.defaults() else "routing.json"
+            )
+            before = ws.read(root, filename, revisions=t.revisions)
+            data = json.loads(before)
+            if name not in data:
+                raise ValueError("Unknown setting")
+            if type(data[name]) is type(a["value"]) and data[name] == a["value"]:
+                return "Already identical"
+            key = re.search(
+                r'"' + re.escape(name) + r'"\s*:\s*(true|false|-?\d+)', before
+            )
+            if key is None:
+                raise ValueError("Use edit to repair a malformed setting")
+            data[name] = a["value"]
+            if filename == "permissions.json":
+                access.validate(data)
+            else:
+                access.Policy.parse(data)
+            return self.tool(
+                t,
+                dict(
+                    tool="edit",
+                    path=filename,
+                    old=key.group(),
+                    content=key.group()[: -len(key[1])] + json.dumps(data[name]),
+                ),
+            )
         if tool == "map":
             return outline(root, a.get("query", ""), persist=t.memory, cancel=t.cancel)
         if tool in ("list", "search"):
@@ -449,6 +500,17 @@ class Manager:
 
             if tool == "edit" and not a.get("old"):
                 raise ValueError("edit requires an exact old snippet")
+            config = t.maintenance and target in (
+                ROOT / "permissions.json",
+                ROOT / "routing.json",
+            )
+            if config:
+                try:
+                    previous = json.loads(ws.read(root, a["path"]))
+                    if not isinstance(previous, dict):
+                        previous = {}
+                except (ValueError, OSError):
+                    previous = {}
             changed = ws.replace(
                 root,
                 a["path"],
@@ -460,6 +522,19 @@ class Manager:
             )
             if changed.startswith("Saved ") and a["path"] not in t.edits:
                 t.edits.append(a["path"])
+            if config and changed.startswith("Saved "):
+                actual = json.loads(ws.read(root, a["path"]))
+                updates = {
+                    k: v
+                    for k, v in actual.items()
+                    if k not in previous
+                    or previous[k] != v
+                    or type(previous[k]) != type(v)
+                }
+                t.settings.update(updates)
+                changed += "\nVerified settings effective next task: " + json.dumps(
+                    updates
+                )
             return changed
         if tool == "shell":
             if not t.rights["shell"]:

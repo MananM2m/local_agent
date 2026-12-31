@@ -6,19 +6,58 @@ A Windows x64 development assistant with a local planner, programming workers, m
 
 From PowerShell in this directory, run `.\mananbot.cmd gui`. You can also double-click `mananbot.cmd`. Choose **Open project** and select a trusted directory before requesting work. The default project is the directory you launched from.
 
-| Mode | Intended use |
+## How a request moves through mananbot
+
+Type your request in **Project**. **Attach files** accepts up to eight local files inside that project. Use **Activity** to see the routing estimate, delegation, review and any revisions. There is no model selector in chat.
+
+```mermaid
+flowchart TD
+    U[Request and optional files] --> F[Lightweight front agent]
+    F --> D{Over any threshold?}
+    D -- No --> L[Front agent directs and reviews]
+    D -- Yes --> H[Senior agent plans and reviews]
+    H --> W[One to four specialist jobs]
+    L --> W
+    W --> E[Inspect outputs, edits and tool evidence]
+    E --> G{Active supervisor approves?}
+    G -- Yes --> R[Front agent returns approved result]
+    G -- No --> C{Safe to retry within budget?}
+    C -- Yes --> W
+    C -- No --> S[Report incomplete work]
+```
+
+The front agent estimates depth and reasoning from 1 to 5 and predicts the output length. The senior supervisor takes over above **2 steps**, **3 reasoning**, or **1,200 estimated text tokens**. These are escalation thresholds, not output caps. Adjust them in [routing.json](routing.json). Workers execute sequentially. The front agent passes approved text through unchanged to preserve code and formatting.
+
+The default limit is three attempts including the first draft. A rejected result gets specific feedback. After a shell command, device action or desktop session, failed review stops the task to avoid replaying side effects. Project edits are applied as you approve them and may remain after a failed review. Media stays in temporary storage until review succeeds. Review uses bounded excerpts, syntax checks on edited Python files and descriptions from the vision or audio model. It can miss mistakes.
+
+For an unfamiliar task check **Block shell, PC & devices** and leave **Auto-apply edits** off. **Project memory** saves completed conversations and caches a symbol map for that folder. **Project history** can clear both. Switching folders resets edit permissions and stops the editor API. Stop or finish active tasks first.
+
+**Press Ctrl+Alt+F8 to disarm desktop control.** Desktop control can operate signed-in applications and terminals. Keep it supervised. [Desktop controls and limits](docs/desktop.md)
+
+## Maintain mananbot
+
+Open **Maintain mananbot** to work on this installation. The same front agent routes your requests to a worker that can read, search and edit mananbot's own files. Try these requests.
+
+- “Find where mananbot decides whether to escalate. Explain the current limits without changing anything.”
+- “Disable desktop control and keep all other permissions unchanged.”
+- “Trace why the attachment picker rejects my file. Show me a minimal fix.”
+
+Every edit requires **Allow once** on the proposed diff. Read the entire change. Approved source can affect future permissions and will run with your Windows account's privileges when loaded. Restart the app after changing Python code. **Undo edit** takes a checkpoint ID from Activity. Restore changes newest first.
+
+This tab uses the installation folder, a separate task list and the last four completed exchanges as short, in-memory excerpts. Use **Clear maintenance chat** to forget it. Save any undo IDs you need first. It disables automatic edits, project memory, command execution, device operations and PC control. Opening it stops the GUI's VS Code API. Turn the API back on under **Project** when needed.
+
+[permissions.json](permissions.json) and [routing.json](routing.json) are read when each task starts. Turning a permission on allows a capability under its usual approval rules. The maintenance tab can repair settings even when ordinary project edits are disabled.
+
+| Setting | Effect when false |
 | --- | --- |
-| Ask | A text answer with no project tools, file reads or saved memory |
-| Restricted | Local project and media work with shell, desktop and device tools disabled |
-| Auto | Route by complexity. Review file changes and external actions when prompted |
-| Worker / Coder | Select an implementation model directly |
-| Architect | Generate a design and delegate up to four ordered jobs |
-| Device | Supply the model with the USB and board tool descriptions |
-| Desktop | Confirm a five-minute session with real keyboard, mouse, screenshot and clipboard access |
+| `auto_edits` | Require approval for each edit and media save |
+| `project_edits` | Block ordinary project write, edit and append tools |
+| `shell` | Block PowerShell tools |
+| `devices` | Block agent device operations |
+| `desktop` | Block PC control sessions |
+| `media` | Block generation of image, video, sound and speech files |
 
-Start with **Restricted**, leave **Auto-apply edits** off and review the proposed diff. Use **Project memory** to save completed conversations and cache a symbol map for that folder. **Project history** can clear the saved history and map. Switching folders resets edit permissions and stops the editor API. Stop or finish active tasks first.
-
-**Press Ctrl+Alt+F8 to disarm desktop control.** Desktop mode can operate signed-in applications and terminals. Keep it supervised. [Desktop controls and limits](docs/desktop.md)
+These controls govern agent tools. They do not sandbox Windows, take away manual controls, or limit what an independently approved PowerShell command or desktop session can do.
 
 ## Command line
 
@@ -26,7 +65,7 @@ Start with **Restricted**, leave **Auto-apply edits** off and review the propose
 .\mananbot.cmd ask "Explain a UART framing error in two sentences"
 .\mananbot.cmd --root C:\dev\widget map parse_packet
 .\mananbot.cmd --root C:\dev\widget run --restricted "Find the parser and explain how it handles invalid lengths"
-.\mananbot.cmd --root C:\dev\widget run --mode architect --isolate --checkpoint "Add boundary tests for the parser and update the README"
+.\mananbot.cmd --root C:\dev\widget run --isolate --checkpoint "Add boundary tests for the parser and update the README"
 .\mananbot.cmd --root C:\dev\widget run --memory --max-steps 18 --seconds 1200 --token-budget 60000 "Refactor parse_packet and run its tests"
 .\mananbot.cmd --root C:\dev\widget history
 .\mananbot.cmd devices
@@ -40,7 +79,7 @@ For Git projects, [isolated worktrees and local checkpoints](docs/repository.md)
 
 ## Model management
 
-Open **Models & routing** to install missing files, change assignments, upgrade a role or roll back. The old weights remain available for rollback. Changes apply on the next request. **Release VRAM** unloads the active model. The idle timeout is two minutes. Profiles adjust CPU threads and how much GPU memory the inference engine tries to leave free.
+Open **Model library** to install missing files, change assignments, upgrade a role or roll back. The old weights remain available for rollback. Changes apply on the next request. **Release VRAM** unloads the active model. The idle timeout is two minutes. Profiles adjust CPU threads and how much GPU memory the inference engine tries to leave free.
 
 ```powershell
 .\mananbot.cmd models list
@@ -63,7 +102,8 @@ Use `models import ALIAS PATH` to copy local weights into the managed store or `
 
 | Role | Default weights | Use |
 | --- | --- | --- |
-| Architect | [Qwen3 14B Abliterated](https://huggingface.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF) | Planning with CPU and GPU memory |
+| Router | [Qwen3 1.7B Abliterated](https://huggingface.co/bartowski/mlabonne_Qwen3-1.7B-abliterated-GGUF) | Front agent, complexity estimates, routine review and delivery |
+| Architect | [Qwen3 14B Abliterated](https://huggingface.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF) | Complex planning, delegation and review |
 | Coder | [Qwen2.5 Coder 7B Abliterated](https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF) | Implementation, changes and debugging |
 | Worker | [Qwen3 4B Instruct Abliterated](https://huggingface.co/mradermacher/Huihui-Qwen3-4B-Instruct-2507-abliterated-GGUF) | Simple questions, routine jobs and effect parameters |
 | Vision | [Qwen3 VL 4B Abliterated](https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF) | Images and sampled video frames, with matching projector |
@@ -75,17 +115,17 @@ Model labels come from their publishers and do not guarantee behavior. Each mode
 ## Media and hardware
 
 ```powershell
-.\mananbot.cmd image "A small orange robot on a desk, studio lighting" robot.png
-.\mananbot.cmd image "An ink illustration of a robot" drawing.png --source robot.png
-.\mananbot.cmd inspect robot.png "Describe the object"
-.\mananbot.cmd inspect clip.mp4 "What changes during this clip?"
-.\mananbot.cmd inspect recording.wav "Transcribe the speech"
-.\mananbot.cmd sound "A brief mechanical latch" latch.wav
-.\mananbot.cmd video "A blue particle orbit" orbit.mp4
-.\mananbot.cmd speak "Build complete" voice.wav
+.\mananbot.cmd run "Generate a studio image of a small orange robot on a desk and save as robot.png"
+.\mananbot.cmd run --attach robot.png "Turn this into an ink illustration and save as drawing.png"
+.\mananbot.cmd run --attach robot.png "Describe the object"
+.\mananbot.cmd run --attach clip.mp4 "What changes during this clip?"
+.\mananbot.cmd run --attach recording.wav "Transcribe the speech"
+.\mananbot.cmd run "Generate a mechanical latch sound effect in latch.wav"
+.\mananbot.cmd run "Render a short blue particle orbit animation as orbit.mp4"
+.\mananbot.cmd run "Speak the words 'Build complete' into voice.wav"
 ```
 
-Direct CLI media paths are relative to the shell's working directory. Use new output filenames. The worker specifies parameters for a local sound synthesizer and short procedural particle animations. Speech output uses Windows SAPI. Video inspection samples up to six frames. [Media limits](docs/media.md)
+Use project-relative filenames and choose unused output names. If no name is given, approved media goes into `output/` inside the selected project. The first attached image supplies the source for image-to-image generation. The worker specifies parameters for a local sound synthesizer and short procedural particle animations. Speech output uses Windows SAPI. Video inspection samples up to six frames. [Media limits](docs/media.md)
 
 [USB and firmware guide](docs/devices.md) covers Android platform tools, Arduino AVR, ESP, serial ports and drive-letter transfers. Device support depends on drivers, authorization and available interfaces. Do not flash a board without confirming board type, port, firmware and power. No universal device unlock is included.
 
