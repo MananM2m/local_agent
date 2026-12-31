@@ -30,7 +30,11 @@ flowchart TD
 
 The front agent estimates depth and reasoning from 1 to 5 and predicts the output length. The senior supervisor takes over above **2 steps**, **3 reasoning**, or **1,200 estimated text tokens**. These are escalation thresholds, not output caps. Adjust them in [routing.json](routing.json). Workers execute sequentially. The front agent passes approved text through unchanged to preserve code and formatting.
 
-The default limit is three attempts including the first draft. A rejected result gets specific feedback. After a shell command, device action or desktop session, failed review stops the task to avoid replaying side effects. Project edits are applied as you approve them and may remain after a failed review. Media stays in temporary storage until review succeeds. Review uses bounded excerpts, syntax checks on edited Python files and descriptions from the vision or audio model. It can miss mistakes.
+In the GUI, **Thinking power** ranges from **Auto** to **Max**. Max sends every task to the senior supervisor for planning and review. Specialist workers still execute the jobs. **High** escalates moderate work sooner.
+
+**Token limit** defaults to 80,000. **Infinite** removes the total token limit and ordinary worker step and revision limits. Use **Stop** to cancel. Per-call limits, tool permissions, repeated-action checks, and desktop session limits still apply.
+
+With a finite budget, the default limit is three attempts including the first draft. A rejected result gets specific feedback. After a shell command, device action or desktop session, failed review stops the task to avoid replaying side effects. Project edits are applied as you approve them and may remain after a failed review. Media stays in temporary storage until review succeeds. Review uses bounded excerpts, syntax checks on edited Python files and descriptions from the vision or audio model. It can miss mistakes.
 
 For an unfamiliar task check **Block shell, PC & devices** and leave **Auto-apply edits** off. The sidebar saves GUI chats automatically. Enable **Recall chats** to let the model reuse successful exchanges saved while enabled and cache a symbol map for that folder. **Project history** can clear both. Switching folders resets edit permissions and stops the editor API. Stop or finish active tasks first.
 

@@ -1,5 +1,6 @@
 """One entry point for chat, editor, file and media requests."""
 
+from itertools import count
 import ast
 import json
 import re
@@ -61,6 +62,11 @@ class Supervisor:
         ) + t.prompt
         selection = self.decide("router", r.ROUTER, request + "\n" + context, r.ROUTE)
         reasons = self.policy.escalation(selection)
+        if t.thinking == 2 or (
+            t.thinking == 1
+            and any(selection[key] >= 2 for key in ("depth", "reasoning"))
+        ):
+            reasons.append("thinking power")
         kind = selection["kind"]
         t.log(
             f"Estimate • {kind} · depth {selection['depth']} · reasoning {selection['reasoning']} · output {selection['output_tokens']} tokens"
@@ -144,12 +150,24 @@ class Supervisor:
         t = self.t
         correction = ""
         previous = ""
-        for attempt in range(1, self.policy.max_attempts + 1):
+        attempts = (
+            count(1)
+            if t.token_budget is None
+            else range(1, self.policy.max_attempts + 1)
+        )
+        for attempt in attempts:
             t.attempt = attempt
+            for draft, _, _ in self.pending:
+                draft.unlink(missing_ok=True)
             self.pending.clear()
             results = []
             if attempt > 1:
-                self.phase("Revising", f"attempt {attempt}/{self.policy.max_attempts}")
+                self.phase(
+                    "Revising",
+                    f"attempt {attempt}"
+                    if t.token_budget is None
+                    else f"attempt {attempt}/{self.policy.max_attempts}",
+                )
             for i, job in enumerate(t.jobs, 1):
                 job["status"] = "running"
                 self.phase("Producing", f"{i}/{len(t.jobs)} {job['role']}")

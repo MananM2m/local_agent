@@ -1,5 +1,6 @@
 """Bounded planner and tool-using workers, serialized to share GPU memory."""
 
+from itertools import count
 from dataclasses import dataclass, field
 import json, queue, re, threading, time, uuid
 from pathlib import Path
@@ -43,7 +44,8 @@ class Task:
     revisions: dict = field(default_factory=dict)
     exits: list[int] = field(default_factory=list)
     max_steps: int = 10
-    token_budget: int = 80000
+    token_budget: int | None = 80000
+    thinking: int = 0
     deadline: float = 0
     restricted: bool = False
     jobs: list[dict] = field(default_factory=list)
@@ -118,12 +120,14 @@ class Manager:
         max_steps=10,
         seconds=0,
         token_budget=80000,
+        thinking=0,
         restricted=False,
     ):
         if (
             not 1 <= max_steps <= 100
             or seconds < 0
-            or not 256 <= token_budget <= 1_000_000
+            or (token_budget is not None and not 256 <= token_budget <= 1_000_000)
+            or thinking not in (0, 1, 2)
         ):
             raise ValueError(
                 "Use 1–100 steps, nonnegative seconds and 256–1000000 tokens"
@@ -150,6 +154,7 @@ class Manager:
             save_chat=save_chat,
             max_steps=max_steps,
             token_budget=token_budget,
+            thinking=thinking,
             deadline=time.monotonic() + seconds if seconds else 0,
             restricted=restricted,
         )
@@ -259,9 +264,10 @@ class Manager:
 
     def ask(self, t, role, prompt, **kw):
         t.check()
-        if t.tokens >= t.token_budget:
-            raise RuntimeError("Task token budget exhausted")
-        kw["limit"] = min(kw.get("limit", 1024), t.token_budget - t.tokens)
+        if t.token_budget is not None:
+            if t.tokens >= t.token_budget:
+                raise RuntimeError("Task token budget exhausted")
+            kw["limit"] = min(kw.get("limit", 1024), t.token_budget - t.tokens)
         t.log(f"{role} • inference")
         text = self.engine.chat(role, prompt, cancel=t.cancel, **kw)
         t.tokens += self.engine.stats.get("total_tokens", 0)
@@ -288,6 +294,13 @@ class Manager:
                 except (ValueError, OSError):
                     pass
         system = SYSTEM + "\n" + TOOLS
+        if not pc:
+            system += (
+                "\nFor programming tasks, inspect the relevant implementation and tests, "
+                "preserve existing behavior outside the requested change, and verify with the smallest relevant test. "
+                "For defensive security reviews, report the location, impact, and remediation. "
+                "Use static review and safe regression tests. Do not develop exploits, attempt access, or bypass device protections."
+            )
         if t.maintenance:
             system += (
                 '\n{"tool":"setting","name":"desktop","value":false} (example). Change a single existing boolean or numeric setting by key. '
@@ -321,8 +334,15 @@ class Manager:
                 )
                 + "\nRestricted task. No shell, network, desktop or devices."
             )
-        for i in range(16 if pc else t.max_steps):
+        for _ in (
+            range(16)
+            if pc
+            else count()
+            if t.token_budget is None
+            else range(t.max_steps)
+        ):
             raw = ""
+            del history[:-30]
             t.check()
             if pc and not self.desktop.armed:
                 raise InterruptedError()

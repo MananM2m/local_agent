@@ -116,6 +116,8 @@ def test_attachment_selection(panel, tmp_path):
             tmp_path,
             "Describe this image",
             save_chat=True,
+            thinking=0,
+            token_budget=80000,
             restricted=True,
             auto=True,
             attachments=["drawing.png"],
@@ -229,6 +231,8 @@ def test_maintenance_is_separate_and_restores_drafts(panel, tmp_path):
             "debug the app",
             maintenance=True,
             save_chat=True,
+            thinking=0,
+            token_budget=80000,
             attachments=["mananbot/gui.py"],
         )
 

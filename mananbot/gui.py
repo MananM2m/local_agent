@@ -448,6 +448,38 @@ class Panel:
         self.project_controls.extend(
             (memory_toggle, self.auto_toggle, restricted_toggle, self.api_toggle)
         )
+        budgets = (8000, 32000, 80000, 250000, 1000000, None)
+        self.thinking = tk.IntVar(value=0)
+        self.token_setting = tk.IntVar(value=2)
+        self.token_budgets = budgets
+        controls = bar(body, pady=(4, 0))
+        for title, variable, options in (
+            ("Thinking power", self.thinking, ("Auto", "High", "Max")),
+            (
+                "Token limit",
+                self.token_setting,
+                ("8k", "32k", "80k", "250k", "1M", "Infinite"),
+            ),
+        ):
+            frame = tk.Frame(controls, bg=BG)
+            frame.pack(side="left", fill="x", expand=True)
+            value = label(frame, title + " · " + options[variable.get()], DIM)
+            value.pack(anchor="w")
+            tk.Scale(
+                frame,
+                from_=0,
+                to=len(options) - 1,
+                orient="horizontal",
+                variable=variable,
+                resolution=1,
+                showvalue=False,
+                bg=BG,
+                highlightthickness=0,
+                troughcolor=CARD,
+                command=lambda position, title=title, value=value, options=options: (
+                    value.configure(text=title + " · " + options[int(float(position))])
+                ),
+            ).pack(fill="x")
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         self.tick()
 
@@ -760,6 +792,8 @@ class Panel:
                     prompt,
                     maintenance=True,
                     save_chat=self.chat_available,
+                    thinking=self.thinking.get(),
+                    token_budget=self.token_budgets[self.token_setting.get()],
                     attachments=list(self.attachments),
                 )
             else:
@@ -767,6 +801,8 @@ class Panel:
                     self.project,
                     prompt,
                     save_chat=self.chat_available,
+                    thinking=self.thinking.get(),
+                    token_budget=self.token_budgets[self.token_setting.get()],
                     restricted=self.restricted.get(),
                     attachments=list(self.attachments),
                     auto=self.auto.get(),

@@ -327,3 +327,33 @@ def test_setting_tool_is_scoped_reviewed_and_reversible(
     checkpoint = next(line.split()[-1] for line in task.events if "| undo " in line)
     workspace.undo(install, checkpoint)
     assert path.read_bytes() == before
+
+
+def test_max_thinking_escalates_simple_task(session, tmp_path):
+    plan = dict(criteria="correct", tasks=[dict(kind="text", goal="respond")])
+    result = run(
+        session, tmp_path, route(), plan, "answer", OK, dict(deliver=True), thinking=2
+    )
+    assert result.status == "done"
+    assert [c[0] for c in session.engine.calls] == [
+        "router",
+        "architect",
+        "worker",
+        "architect",
+        "router",
+    ]
+
+
+def test_infinite_tokens_remove_retry_and_total_token_limits(session, tmp_path):
+    session.engine.stats = {"total_tokens": 1000000}
+    result = run(
+        session,
+        tmp_path,
+        route(),
+        *(["draft", NO] * 4),
+        "answer",
+        OK,
+        token_budget=None,
+    )
+    assert result.status == "done" and result.attempt == 5
+    assert result.tokens > 1000000
