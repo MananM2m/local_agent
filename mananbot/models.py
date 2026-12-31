@@ -22,11 +22,23 @@ def save(data):
 
 
 def path(entry):
-    return (
-        Path(entry["local"])
-        if "local" in entry
-        else CACHE / (entry["sha"] + Path(entry["file"]).suffix)
-    )
+    if not re.fullmatch(r"[a-f0-9]{64}", entry["sha"]):
+        raise ValueError("Invalid model digest")
+    suffix = Path(entry["file"]).suffix.lower()
+    return CACHE / (entry["sha"] + suffix)
+
+
+def compatible(role, entry):
+    f = entry["file"].lower()
+    if path(entry).suffix != path(DEFAULTS[role]).suffix:
+        return False
+    if ("projector" in role) != ("mmproj" in f):
+        return False
+    if role in ("projector", "vision", "audio", "audio_projector"):
+        for k, known in DEFAULTS.items():
+            if known["sha"] == entry["sha"] and k != role:
+                return False
+    return True
 
 
 def current(role):
@@ -43,10 +55,13 @@ def current(role):
 def assign(role, name):
     d = registry()
     entry = d["models"][name]
-    if path(entry).suffix != path(DEFAULTS[role]).suffix:
+    if not compatible(role, entry):
         raise ValueError("Incompatible format")
-    if not path(entry).is_file():
+    f = path(entry)
+    if not f.is_file() or f.stat().st_size != entry["size"]:
         raise FileNotFoundError(name)
+    if d["roles"][role][-1] == name:
+        return
     d["roles"][role].append(name)
     save(d)
 
@@ -84,17 +99,29 @@ def command(action, *args):
         save(d)
     elif action in ("install", "import", "update"):
         if action == "install" and len(args) == 1:
-            return fetch(models[args[0]])
+            entry = models[args[0]]
+            if "repo" not in entry:
+                raise ValueError("Local import. Re-import its source file.")
+            return fetch(entry)
         if action == "update":
             (role,) = args
             old = models[d["roles"][role][-1]]
+            if "repo" not in old:
+                raise ValueError(
+                    "Install a new local file with models import and assign it."
+                )
             e = resolve(old["repo"], old["file"])
             if e["sha"] == old["sha"]:
                 return print("Current")
             name = role + "-" + e["sha"][:10]
+            if name in models and models[name] == e:
+                fetch(e)
+                return assign(role, name)
         elif action == "import":
             name, local = args
             f = Path(local).resolve(strict=True)
+            if f.suffix not in (".gguf", ".safetensors"):
+                raise ValueError("Unsupported weights")
             e = dict(local=str(f), size=f.stat().st_size, sha=digest(f), file=f.name)
         else:
             name, repo, file = args

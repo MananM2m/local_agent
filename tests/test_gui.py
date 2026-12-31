@@ -1,6 +1,5 @@
 """Hidden native windows. No desktop control is armed."""
 
-from pathlib import Path
 import tkinter as tk
 from unittest.mock import patch
 import pytest
@@ -8,10 +7,19 @@ from mananbot import gui
 from mananbot.agent import Task
 
 
+@pytest.fixture(scope="module")
+def application():
+    # Tk uses one interpreter for all windows in the running app.
+    window = tk.Tk()
+    window.withdraw()
+    yield window
+    window.destroy()
+
+
 @pytest.fixture
-def panel(tmp_path, monkeypatch):
+def panel(tmp_path, monkeypatch, application):
     monkeypatch.setattr(gui.workspace, "HOME", tmp_path / "private")
-    win = tk.Tk()
+    win = tk.Toplevel(application)
     win.withdraw()
     view = gui.Panel(win, tmp_path)
     try:

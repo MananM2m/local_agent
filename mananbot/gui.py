@@ -821,7 +821,10 @@ class ModelWindow:
         ready = installed(entry)
         for b, enabled in [
             (self.install, not ready and "repo" in entry),
-            (self.assign, name != key and ready),
+            (
+                self.assign,
+                name != key and ready and models.compatible(self.role.get(), entry),
+            ),
             (self.rollback, len(history) > 1),
             (self.upgrade, remote and installed(self.data["models"][key])),
         ]:

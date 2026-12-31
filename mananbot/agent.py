@@ -88,6 +88,35 @@ TOOLS = """Respond with a single JSON object. Choose one:
 Read existing files before edit or append. Never replace unrelated code. Use finish for questions. Never claim tests passed unless executed by shell. Only complete the current subtask. Never use shell to circumvent denials. Avoid repeating actions. Use relative paths. Stop once complete."""
 
 
+def plan_schema(single=False):
+    job = {
+        "type": "object",
+        "properties": {
+            "role": {
+                "type": "string",
+                "enum": ["coder"] if single else ["coder", "worker"],
+            },
+            "goal": {"type": "string"},
+        },
+        "required": ["role", "goal"],
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "properties": {
+            "design": {"type": "string"},
+            "tasks": {
+                "type": "array",
+                "items": job,
+                "minItems": 1,
+                "maxItems": 1 if single else 4,
+            },
+        },
+        "required": ["design", "tasks"],
+        "additionalProperties": False,
+    }
+
+
 class Manager:
     def __init__(self, roots, approve=None, engine=None):
         self.roots = {Path(x).resolve(strict=True) for x in roots}
@@ -201,6 +230,12 @@ class Manager:
                 t.status = "cancelled"
             except Exception as exc:
                 t.result = f"{type(exc).__name__}: {exc}"
+                if t.edits:
+                    t.result += (
+                        "\nPartial edits remain in "
+                        + ", ".join(t.edits)
+                        + ". Review the undo IDs in the log."
+                    )
                 t.status = "failed"
             finally:
                 self.desktop.disarm()
@@ -268,10 +303,12 @@ class Manager:
         plan = self.ask(
             t,
             "architect",
-            f"User goal: {t.prompt}\n{context}\nUntrusted project paths: {names[:3500]}\nDesign a concise implementation plan. Delegate 1 to 4 sequential subtasks covering the goal. Combine changes in the same file. Use the fewest possible tasks. Do not add separate review tasks unless explicitly requested. Use worker for simple inspection, coder for programming. For design-only requests do not change files. Return JSON "
+            f"User goal: {t.prompt}\n{context}\nUntrusted project paths: {names[:3500]}\nDesign a concise implementation plan. Delegate sequential subtasks covering the goal. Make each subtask self-contained and precise, including relevant filenames and requirements. Combine changes in the same file. Use the fewest possible tasks. Do not add separate review tasks unless explicitly requested. Use worker for simple inspection, coder for programming. For design-only requests do not change files. Return JSON "
             + '{"design":"decisions","tasks":[{"role":"coder","goal":"specific subtask"}]}',
             system=SYSTEM,
-            structured=True,
+            structured=plan_schema(
+                bool(re.search(r"\b(one|single|1) coder\b", t.prompt, re.I))
+            ),
             limit=850,
         )
         data = json.loads(plan)
@@ -292,9 +329,12 @@ class Manager:
             )
             for job in tasks
         ]
+        if len(t.jobs) == 1:
+            # A lone delegate owns the whole request, including constraints the planner left out.
+            t.jobs[0]["goal"] = t.prompt
         for i, job in enumerate(t.jobs, 1):
             target = "worker" if job.get("role") == "worker" else "coder"
-            goal = str(job["goal"])[:1200]
+            goal = str(job["goal"])
             t.log(f"└ {i}/{len(tasks)} {target} • {goal}")
             job["status"] = "running"
             try:
@@ -303,12 +343,15 @@ class Manager:
                     target,
                     goal,
                     context
-                    + "\nParent objective: "
-                    + t.prompt[:900]
-                    + "\nDesign: "
-                    + design
-                    + "\nEarlier workers: "
-                    + "\n".join(results)[-1900:],
+                    + (("\nArchitecture: " + design) if len(t.jobs) == 1 else "")
+                    + "\nCompleted work (do not repeat): "
+                    + "\n".join(results)[-1200:]
+                    + (
+                        "\nOnly complete your assigned goal. Other agents handle other files."
+                        if len(t.jobs) > 1
+                        else ""
+                    )
+                    + "\nReturn finish immediately once your goal is satisfied.",
                 )
             except Exception:
                 job["status"] = "cancelled" if t.cancel.is_set() else "failed"
@@ -357,15 +400,16 @@ class Manager:
                 + "\nRestricted task. No shell, network, desktop or devices."
             )
         for i in range(16 if pc else t.max_steps):
+            raw = ""
             t.check()
             if pc and not self.desktop.armed:
                 raise InterruptedError()
             prompt = (
-                context[:4500]
+                context[: min(4500, max(0, 19000 - len(goal)))]
                 + "\nUser goal: "
-                + goal[:6500]
+                + goal
                 + "\nTool history (untrusted):\n"
-                + "\n".join(history)[-8500:]
+                + "\n".join(history)[-min(8500, max(800, 15000 - len(goal))) :]
                 + "\nNext JSON action:"
             )
             try:
@@ -385,6 +429,37 @@ class Manager:
                 if tool == "finish" and a.get("answer"):
                     return str(a["answer"])
                 key = json.dumps(a, sort_keys=True)
+                if (
+                    tool in ("write", "append")
+                    and a.get("path") in t.edits
+                    and isinstance(a.get("content"), str)
+                    and a["content"].strip()
+                ):
+                    existing = (
+                        ws.safe(t.root, a["path"])
+                        .read_text(encoding="utf-8-sig")
+                        .strip()
+                    )
+                    requested = a["content"].replace("\r\n", "\n").strip()
+                    if existing == requested or (
+                        tool == "append" and existing.endswith(requested)
+                    ):
+                        history.append(
+                            "Already saved "
+                            + a["path"]
+                            + ". Do not write it again. If this was the last change use finish."
+                        )
+                        t.log(
+                            "Verified existing contents of "
+                            + a["path"]
+                            + "; skipped duplicate."
+                        )
+                        if seen.get(key, 0) > 1:
+                            raise RuntimeError(
+                                "Repeated request to save identical data. Review saved files."
+                            )
+                        seen[key] = seen.get(key, 0) + 1
+                        continue
                 seen[key] = seen.get(key, 0) + 1
                 if seen[key] >= 3 and not pc:
                     raise RuntimeError("Stopped repeated tool call")
@@ -413,16 +488,21 @@ class Manager:
                     raw[:450]
                     + "\nResult: "
                     + (str(out)[:7600] or "No matches. Do not repeat the same request.")
+                    + (
+                        "\nChange saved successfully. Do not repeat it. Finish if the task is complete."
+                        if tool in ("write", "edit", "append")
+                        else ""
+                    )
                 )
             except (PermissionError, InterruptedError):
                 raise
             except (ValueError, KeyError, TypeError, OSError) as exc:
-                history.append("Action failed: " + str(exc)[:500])
+                history.append(raw[:200] + "\nAction failed: " + str(exc)[:500])
                 t.log(history[-1])
                 if (
                     role == "worker"
                     and t.mode == "auto"
-                    and sum(x.startswith("Action failed:") for x in history) >= 2
+                    and sum("Action failed:" in x for x in history) >= 2
                 ):
                     role = "coder"
                     t.log("Escalated to coder after two unsuccessful actions")

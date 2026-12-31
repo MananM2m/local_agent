@@ -122,7 +122,9 @@ class Engine:
         import win32job, win32api, win32con
 
         try:
-            self.job = win32job.CreateJobObject(None, "mananbot-" + secrets.token_hex(16))
+            self.job = win32job.CreateJobObject(
+                None, "mananbot-" + secrets.token_hex(16)
+            )
             kind = win32job.JobObjectExtendedLimitInformation
             info = win32job.QueryInformationJobObject(self.job, kind)
             info["BasicLimitInformation"]["LimitFlags"] |= (
@@ -200,7 +202,10 @@ class Engine:
                 stream_options={"include_usage": True},
             )
             if structured:
+                body["seed"] = 42
                 body["response_format"] = {"type": "json_object"}
+                if isinstance(structured, dict):
+                    body["response_format"]["schema"] = structured
             parts = []
             with self.http.post(
                 self.url + "/v1/chat/completions",

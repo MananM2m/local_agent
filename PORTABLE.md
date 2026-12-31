@@ -25,7 +25,7 @@ Run `.\mananbot.cmd download` **only when ready to go online**. It checks instal
 
 Project history and undo records use Windows DPAPI and the project path. Expect a fresh history on a new account or path. Choose the project folder again on the new PC. External projects are not copied. Keep the drive private. Model assignments, temporary files and logs are not individually encrypted. Do not run from media that others can modify.
 
-Hardware drivers, Windows voices, VS Code and any external commands you request belong to the host. OS caches and tools can create their own files on the host. The optional extension must be installed per editor. The VS Code API integration was still in development when work paused. Actual performance and GPU compatibility depend on the target PC.
+Hardware drivers, Windows voices, VS Code and any external commands you request belong to the host. OS caches and tools can create their own files on the host. The optional extension must be installed per editor. Run **mananbot: Choose Installation Folder** after moving the folder and enable the API for your selected project. Actual performance and GPU compatibility depend on the target PC.
 
 ## Rebuilding from the source repository
 
