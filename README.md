@@ -2,6 +2,8 @@
 
 A Windows x64 development assistant with a local planner, programming workers, media tools and an optional VS Code client. Inference uses downloaded weights. Running the prepared application requires no subscription, API account or separate model server.
 
+**Use cases** include software development, hardware programming, local media work, and **authorized penetration testing**. For penetration testing, mananbot can help plan the assessment, review source code and configurations, summarize findings, and track remediation.
+
 ## Open the prepared installation
 
 From PowerShell in this directory, run `.\mananbot.cmd gui`. You can also double-click `mananbot.cmd`. Choose **Open project** and select a trusted directory before requesting work. The default project is the directory you launched from.
@@ -121,7 +123,7 @@ Use `models import ALIAS PATH` to copy local weights into the managed store or `
 | Audio | [LFM3 Audio 2B Abliterated](https://huggingface.co/maternion/LFM3-Audio-2B-Heretic2-Abliterated-GGUF) | Audio input, with matching projector |
 | Image | [ChatrXL Uncensored DMD2](https://huggingface.co/chatrlabs/ChatrXL-Uncensored) | Local SDXL rendering and image-to-image changes |
 
-Model labels come from their publishers and do not guarantee behavior. Each model has its own terms. Review the model cards before redistribution. The default text runtime is llama.cpp with CUDA. Image rendering uses stable-diffusion.cpp with Vulkan. Jobs are queued and workers execute sequentially to reuse a single resident inference server per application process. Starting multiple copies can exhaust GPU memory. The text context is 8,192 tokens. Split very large inputs.
+All default models are uncensored variants, published under the labels **uncensored** or **abliterated**. These publisher labels describe the model weights. Individual responses vary. Each model has its own terms. Review the model cards before redistribution. The default text runtime is llama.cpp with CUDA. Image rendering uses stable-diffusion.cpp with Vulkan. Jobs are queued and workers execute sequentially to reuse a single resident inference server per application process. Starting multiple copies can exhaust GPU memory. The text context is 8,192 tokens. Split very large inputs.
 
 ## Media and hardware
 
