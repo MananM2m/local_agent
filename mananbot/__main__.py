@@ -15,6 +15,21 @@ def approve(t, title, detail):
         return False
 
 
+def clarify(t, question):
+    print("\nClarification needed for", t.root, "\nTask:", t.prompt)
+    print(question)
+    while True:
+        try:
+            answer = input("Your answer (Ctrl+Z then Enter to cancel) > ")
+        except EOFError:
+            return None
+        if not answer.strip():
+            return None
+        if len(answer) <= 18000:
+            return answer
+        print("Please keep the answer to 18000 characters or fewer.")
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -61,7 +76,7 @@ def main():
                 "--max-steps",
                 type=int,
                 default=10,
-                help="maximum tool iterations per worker",
+                help="worker actions between automatic continuation checkpoints",
             )
             cmd.add_argument(
                 "--seconds",
@@ -170,7 +185,7 @@ def main():
 
             root = isolate(root)
             print("Isolated project", root, flush=True)
-        m = Manager([root], approve)
+        m = Manager([root], approve, ask_user=clarify)
         try:
             if name == "serve":
                 from .api import start
@@ -202,7 +217,7 @@ def main():
                     while seen < len(t.events):
                         print(t.events[seen], file=sys.stderr, flush=True)
                         seen += 1
-                    if t.status not in ("queued", "running"):
+                    if t.status not in ("queued", "running", "waiting_input"):
                         break
                     time.sleep(0.15)
                 print(t.result)

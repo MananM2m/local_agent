@@ -1,6 +1,7 @@
 """Real loopback requests with a disposable token and no model downloads."""
 
 import json
+import threading
 import time
 from http.client import HTTPConnection
 from pathlib import Path
@@ -25,6 +26,8 @@ class ScriptedEngine:
             return json.dumps(
                 {
                     "kind": self.kind,
+                    "programming": False,
+                    "implementation": False,
                     "depth": 1,
                     "reasoning": 1,
                     "output_tokens": 100,
@@ -125,6 +128,79 @@ def test_task_lifecycle(local):
     call(path, status=404)
 
 
+def test_task_budgets_are_validated_and_forwarded(local):
+    call, manager, body = local
+    for options in (
+        {"max_steps": 0},
+        {"seconds": -1},
+        {"token_budget": None},
+        {"thinking": 3},
+    ):
+        call(data=body | options, status=400)
+    response = call(
+        data=body
+        | {
+            "max_steps": 24,
+            "seconds": 300,
+            "token_budget": 32000,
+            "thinking": 2,
+        },
+        status=202,
+    )
+    task = manager.tasks[response["id"]]
+    assert task.max_steps == 24
+    assert task.deadline > time.monotonic()
+    assert task.token_budget == 32000
+    assert task.thinking == 2
+
+
+def test_task_status_exposes_and_resumes_clarification(local):
+    call, manager, body = local
+    requested = threading.Event()
+    answer = threading.Event()
+
+    def clarify(task, question):
+        assert question == "Which language?"
+        requested.set()
+        assert answer.wait(3)
+        return "Python"
+
+    manager.ask_user_callback = clarify
+    responses = iter(
+        [
+            {
+                "kind": "project",
+                "programming": False,
+                "implementation": False,
+                "depth": 1,
+                "reasoning": 1,
+                "output_tokens": 100,
+                "criteria": "answer precisely",
+            },
+            {"tool": "ask_user", "question": "Which language?"},
+            {"tool": "finish", "answer": "Python calculator created."},
+            {"passed": True, "feedback": "matches"},
+        ]
+    )
+    manager.engine.chat = lambda *args, **kwargs: json.dumps(next(responses))
+    task = call(data=body | {"read_only": False}, status=202)
+    assert requested.wait(3)
+    path = "/tasks/" + task["id"]
+    waiting = call(path)
+    assert waiting["status"] == "waiting_input"
+    assert waiting["question"] == "Which language?"
+    answer.set()
+    deadline = time.monotonic() + 3
+    while True:
+        result = call(path)
+        if result["status"] not in ("queued", "running", "waiting_input"):
+            break
+        assert time.monotonic() < deadline, result
+        time.sleep(0.01)
+    assert result["status"] == "done"
+    assert result["question"] == ""
+
+
 def test_read_only_chat(local):
     call, manager, _ = local
     model = call("/v1/models")["data"][0]["id"]
@@ -190,7 +266,7 @@ def test_attachment_input(local):
     deadline = time.monotonic() + 3
     while True:
         state = call("/tasks/" + response["id"])
-        if state["status"] not in ("queued", "running"):
+        if state["status"] not in ("queued", "running", "waiting_input"):
             break
         assert time.monotonic() < deadline, state
         time.sleep(0.01)

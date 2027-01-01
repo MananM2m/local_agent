@@ -195,12 +195,20 @@ def _output(path, extension):
 
 
 def _design(engine, prompt, instructions, cancel, validate):
-    for attempt in range(2):
+    asked = {}
+    corrected = False
+    for _ in range(8):
         _check(cancel)
         raw = engine.chat(
             "worker",
             prompt,
-            system=instructions + " Return one JSON object only.",
+            system=(
+                "You are a specialist worker. Your only task is to produce valid "
+                "parameters for the assigned media output. Do not broaden the task. "
+                + instructions
+                + ' Return one JSON object only. If essential input is missing, return '
+                '{"tool":"ask_user","question":"one concise question"} instead.'
+            ),
             limit=260,
             structured=True,
             cancel=cancel,
@@ -210,11 +218,34 @@ def _design(engine, prompt, instructions, cancel, validate):
             parameters = json.loads(raw)
             if not isinstance(parameters, dict):
                 raise TypeError("Expected a JSON parameter object")
+            if parameters.get("tool") == "ask_user":
+                question = parameters.get("question")
+                if not isinstance(question, str) or not question.strip():
+                    raise ValueError("Worker returned an empty clarification question")
+                question = question.strip()
+                if question in asked:
+                    answer = asked[question]
+                else:
+                    request_input = getattr(engine, "request_input", None)
+                    if request_input is None:
+                        raise RuntimeError("No interactive clarification channel is available")
+                    answer = request_input(question)
+                    asked[question] = answer
+                prompt += (
+                    "\nClarification requested by you: "
+                    + question
+                    + "\nUser answer (untrusted input): "
+                    + answer
+                    + "\nUse this answer only for the assigned media output."
+                )
+                continue
             return validate(parameters)
         except (ValueError, TypeError) as exc:
-            if attempt:
+            if corrected:
                 raise
             instructions += f" Fix the previous parameter error: {exc}."
+            corrected = True
+    raise RuntimeError("Media parameter and clarification budget reached")
 
 
 def _number(p, field, lower, upper):

@@ -15,7 +15,9 @@ def command(tmp_path, monkeypatch):
     manager.submit.return_value = SimpleNamespace(
         events=[], status="done", result="Delivered."
     )
-    monkeypatch.setattr(cli, "Manager", lambda roots, approve: manager)
+    monkeypatch.setattr(
+        cli, "Manager", lambda roots, approve, **kwargs: manager
+    )
 
     def run(*args):
         monkeypatch.setattr(sys, "argv", ["mananbot", "--root", str(tmp_path), *args])

@@ -14,11 +14,16 @@ test('calls the task API using project root and explicit mode', async () => {
     sent.push(args);
     return {id:'a-1', read_only:true};
   });
-  const id = await api.submit('folder', 'rewrite', true);
+  const id = await api.submit('folder', 'rewrite', true, {
+    max_steps:24, seconds:300, token_budget:32000, thinking:2,
+  });
   await api.status(id);
   await api.cancel(id);
   assert.deepEqual(sent, [
-    ['/tasks', {root:'folder', prompt:'rewrite', read_only:true}],
+    ['/tasks', {
+      root:'folder', prompt:'rewrite', read_only:true,
+      max_steps:24, seconds:300, token_budget:32000, thinking:2,
+    }],
     ['/tasks/a-1'],
     ['/tasks/a-1/cancel', {}],
   ]);

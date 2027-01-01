@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const {createRequire} = require('node:module');
 const fs = require('node:fs');
 
-function setup(t, decision = 'Apply edit') {
+function setup(t, decision = 'Apply edit', taskStates = [], settings = {}) {
   const folder = {name:'test', uri:{scheme:'file', fsPath:__dirname}};
   const registered = new Map();
   const sequence = [];
@@ -23,12 +23,14 @@ function setup(t, decision = 'Apply edit') {
     },
   };
   const client = {
-    async submit(root, prompt, readOnly) {
-      prompts.push({root, prompt, readOnly});
+    async submit(root, prompt, readOnly, options) {
+      prompts.push({root, prompt, readOnly, options});
       return 'task-1';
     },
     async cancel() { sequence.push('cancel'); },
-    async status() { return {status:'done',result:'goodbye', events:['status']}; },
+    async status() {
+      return taskStates.shift() || {status:'done',result:'goodbye', events:['status']};
+    },
   };
   const vscode = {
     env:{},
@@ -38,6 +40,10 @@ function setup(t, decision = 'Apply edit') {
     languages:{getDiagnostics: () => [{range:{start:{line:0,character:1}},message:'Diagnostic test'}]},
     workspace:{
       isTrusted:true, workspaceFolders:[folder], getWorkspaceFolder: () => folder,
+      getConfiguration: () => ({
+        get: (name, fallback) => Object.prototype.hasOwnProperty.call(settings, name)
+          ? settings[name] : fallback,
+      }),
       registerTextDocumentContentProvider: (_,p) => { vscode.provider = p; },
       onDidCloseTextDocument: () => {},
     },
@@ -96,4 +102,24 @@ test('diagnostics and chat run without tools, delegation uses tools', windows, a
   assert.match(app.prompts[0].prompt, /Diagnostic test/);
   assert.match(app.prompts[2].prompt, /Assistant: goodbye/);
   assert.equal(app.prompts[3].prompt, 'question');
+});
+
+test('delegated tasks forward finite resource settings', windows, async t => {
+  const app = setup(t, 'Apply edit', [], {
+    maxSteps:24, seconds:300, tokenBudget:32000, thinking:'high',
+  });
+  await app.call('delegate');
+  assert.deepEqual(app.prompts[0].options, {
+    max_steps:24, seconds:300, token_budget:32000, thinking:1,
+  });
+});
+
+test('delegated tasks continue polling while waiting for clarification', windows, async t => {
+  const app = setup(t, 'Apply edit', [
+    {status:'waiting_input', question:'Which language?', events:['Clarification requested']},
+    {status:'done', result:'completed', events:['Clarification received']},
+  ]);
+  await app.call('delegate');
+  assert.equal(app.prompts.length, 1);
+  assert.ok(!app.sequence.some(value => String(value).includes('Unknown task status')));
 });

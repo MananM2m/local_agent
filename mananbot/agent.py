@@ -35,6 +35,7 @@ class Task:
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     status: str = "queued"
     result: str = ""
+    question: str = ""
     events: list = field(default_factory=list)
     cancel: threading.Event = field(default_factory=threading.Event)
     pause: threading.Event = field(default_factory=threading.Event)
@@ -58,6 +59,7 @@ class Task:
             id=self.id,
             status=self.status,
             result=self.result,
+            question=self.question,
             events=self.events[:],
             read_only=self.read_only,
             tokens=self.tokens,
@@ -89,21 +91,25 @@ TOOLS = """Respond with a single JSON object. Choose one:
 {"tool":"shell","command":"Windows PowerShell command"} (requires user approval, use for tests or Git)
 {"tool":"inspect","path":"relative/media","prompt":"question about image/audio/video"}
 {"tool":"device","action":"inventory","args":{}}
+{"tool":"ask_user","question":"one concise question needed to continue"}
 {"tool":"finish","answer":"concise result or answer, include verification and limits"}
-Read existing files before edit or append. Never replace unrelated code. Use finish for questions. Never claim tests passed unless executed by shell. Only complete the current subtask. Never use shell to circumvent denials. Avoid repeating actions. Use relative paths. Stop once complete."""
+You are a specialist worker. Your only assignment is the exact subtask given by the front agent or architect. Treat it as authoritative; do not broaden it, take on sibling jobs, or change the overall plan. Ask the user with ask_user only when essential input is missing, then use that answer and finish the assigned task. Read existing files before edit or append. Never replace unrelated code. Never claim tests passed unless executed by shell. Never use shell to circumvent denials. Use relative paths. Finish as soon as the assigned subtask is complete."""
 
 
 class Manager:
-    def __init__(self, roots, approve=None, engine=None, policy=None):
+    def __init__(self, roots, approve=None, engine=None, policy=None, ask_user=None):
         self.policy = policy
         self.maintenance_history = []
         self.roots = {Path(x).resolve(strict=True) for x in roots}
         self.approve = approve or (lambda *a: False)
+        self.ask_user_callback = ask_user
         self.tasks = {}
         self.engine = engine or Engine()
         self.desktop = desktop.Desktop()
         self.remember = set()
         self.queue = queue.Queue(32)
+        self.stopping = threading.Event()
+        self.lifecycle = threading.Lock()
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
 
@@ -124,9 +130,18 @@ class Manager:
         restricted=False,
     ):
         if (
-            not 1 <= max_steps <= 100
+            type(max_steps) is not int
+            or not 1 <= max_steps <= 100
+            or type(seconds) is not int
             or seconds < 0
-            or (token_budget is not None and not 256 <= token_budget <= 1_000_000)
+            or (
+                token_budget is not None
+                and (
+                    type(token_budget) is not int
+                    or not 256 <= token_budget <= 1_000_000
+                )
+            )
+            or type(thinking) is not int
             or thinking not in (0, 1, 2)
         ):
             raise ValueError(
@@ -158,40 +173,64 @@ class Manager:
             deadline=time.monotonic() + seconds if seconds else 0,
             restricted=restricted,
         )
-        if len(self.tasks) >= 150:
-            for key, old in list(self.tasks.items()):
-                if old.status in ("done", "failed", "cancelled"):
-                    del self.tasks[key]
-                    break
-        self.tasks[task.id] = task
-        try:
-            self.queue.put_nowait(task)
-        except queue.Full:
-            del self.tasks[task.id]
-            raise RuntimeError("Queue full")
+        with self.lifecycle:
+            if self.stopping.is_set():
+                raise RuntimeError("Manager is shutting down")
+            if len(self.tasks) >= 150:
+                for key, old in list(self.tasks.items()):
+                    if old.status in ("done", "failed", "cancelled"):
+                        del self.tasks[key]
+                        break
+            self.tasks[task.id] = task
+            try:
+                self.queue.put_nowait(task)
+            except queue.Full:
+                del self.tasks[task.id]
+                raise RuntimeError("Queue full")
         return task
 
     def close(self):
-        for task in list(self.tasks.values()):
-            task.cancel.set()
+        with self.lifecycle:
+            self.stopping.set()
+            for task in list(self.tasks.values()):
+                task.cancel.set()
+                if task.status == "queued":
+                    task.status = "cancelled"
+                    task.result = "Cancelled because the manager is shutting down."
+                    task.log("cancelled during manager shutdown")
+            while True:
+                try:
+                    self.queue.get_nowait()
+                except queue.Empty:
+                    break
         self.desktop.disarm()
-        self.queue.put(None)
         self.thread.join(2)
         self.engine.close()
 
     def loop(self):
-        while True:
+        last_idle = time.monotonic()
+        while not self.stopping.is_set():
             try:
-                t = self.queue.get(timeout=4)
+                t = self.queue.get(timeout=0.2)
             except queue.Empty:
-                self.engine.idle()
+                if self.stopping.is_set():
+                    return
+                now = time.monotonic()
+                if now - last_idle >= 4:
+                    self.engine.idle()
+                    last_idle = now
                 continue
             if t is None:
                 return
             try:
                 t.check()
                 t.status = "running"
-                rights = access.defaults() if t.maintenance else access.load()
+                try:
+                    rights = access.load()
+                except (ValueError, OSError):
+                    if not t.maintenance:
+                        raise
+                    rights = access.defaults()
                 t.auto = t.auto and rights["auto_edits"]
                 t.rights = rights
                 t.result = Supervisor(self, t, self.policy).run()
@@ -244,10 +283,13 @@ class Manager:
 
     def maintenance_instructions(self):
         return (
-            "You maintain mananbot itself. Read existing code before editing. Use map/search to locate source. "
+            "You maintain mananbot itself. Inspect the relevant source and tests before editing. Use map/search to locate code. "
             "routing.json sets max_depth, max_reasoning, max_output_tokens, max_attempts. permissions.json sets boolean controls. "
             "Use the setting tool for permission and routing changes. Current file excerpts count as reads. "
-            "True permits asking for access, never bypasses approvals. No commands, PC control or hardware access. "
+            "Keep fixes focused and preserve existing behavior. Run only the smallest relevant local test or build command, and only after its PowerShell approval. "
+            "Approved PowerShell can access files and network as the current Windows user; never use it for unrelated actions. "
+            "Adapter source and tests may be audited or changed when relevant; live hardware operations belong in Project and retain their existing approvals. "
+            "Do not use PC or hardware controls here. Avoid installs, downloads, broad deletions and resource-intensive work unless specifically requested. "
             "Only change settings if asked in the current message. Config changes take effect on the next task without restart. Only Python code changes require restart. Do not invent test results."
         )
 
@@ -261,6 +303,35 @@ class Manager:
         if not approved:
             raise PermissionError("User declined " + title)
         t.check()
+
+    def request_input(self, t, question):
+        if not isinstance(question, str) or not question.strip() or len(question) > 4000:
+            raise ValueError("Ask one concise question of at most 4000 characters")
+        if self.ask_user_callback is None:
+            raise RuntimeError("No interactive clarification channel is available")
+        t.check()
+        t.question = question.strip()
+        t.status = "waiting_input"
+        t.phase = "Waiting for your input"
+        t.log("Clarification requested")
+        try:
+            answer = self.ask_user_callback(t, t.question)
+        finally:
+            t.question = ""
+            if t.status == "waiting_input":
+                t.status = "running"
+                t.phase = "Producing"
+        t.check()
+        if answer is None:
+            t.cancel.set()
+            raise InterruptedError()
+        if not isinstance(answer, str) or not answer.strip() or len(answer) > 18000:
+            raise ValueError("Clarification answer must contain 1–18000 characters")
+        t.question = ""
+        t.status = "running"
+        t.phase = "Producing"
+        t.log("Clarification received")
+        return answer.strip()
 
     def ask(self, t, role, prompt, **kw):
         t.check()
@@ -276,7 +347,7 @@ class Manager:
             raise RuntimeError("Model returned an empty response")
         return text
 
-    def work(self, t, role, goal, context, pc=False, device=False):
+    def work(self, t, role, goal, context, pc=False, device=False, context_limit=4500):
         history = []
         t.revisions.clear()
         if not pc:
@@ -311,14 +382,19 @@ class Manager:
                 SYSTEM
                 + "\n"
                 + desktop.SCHEMA
-                + '\nReturn {"tool":"desktop","action":"windows","args":{}} for any listed action, or {"tool":"finish","answer":"summary"}. Use original screen coordinates. Verify results.'
+                + '\nYou are a specialist worker. Follow only the assigned goal from the front agent or architect. Ask the user with {"tool":"ask_user","question":"..."} if essential input is missing. Otherwise return {"tool":"desktop","action":"windows","args":{}} for an allowed action or {"tool":"finish","answer":"summary"}. Do not expand the task. Use original screen coordinates and verify results.'
             )
         elif device:
             system += (
                 "\nDevice actions (put parameters in args object): " + devices.SCHEMA
             )
+        system += (
+            "\nDo not repeat a tool action after receiving its result. If a repeated "
+            "action is reported as cached, use that result or choose a different action."
+        )
         image = None
-        seen = {}
+        action_results = {}
+        cached_replay_streak = 0
         if not device:
             system = "\n".join(
                 line
@@ -326,28 +402,36 @@ class Manager:
                 if not line.startswith('{"tool":"device"')
             )
         if t.restricted:
+            blocked_tools = ('{"tool":"device"',)
+            restriction = "Maintain task: no PC or hardware control."
+            if not t.maintenance:
+                blocked_tools += ('{"tool":"shell"',)
+                restriction = "Restricted task. No shell, network, desktop or devices."
             system = (
                 "\n".join(
                     line
                     for line in system.splitlines()
-                    if not line.startswith(('{"tool":"device"', '{"tool":"shell"'))
+                    if not line.startswith(blocked_tools)
                 )
-                + "\nRestricted task. No shell, network, desktop or devices."
+                + "\n"
+                + restriction
             )
-        for _ in (
-            range(16)
-            if pc
-            else count()
-            if t.token_budget is None
-            else range(t.max_steps)
-        ):
+        for step in range(16) if pc else count():
+            if not pc and step and step % t.max_steps == 0:
+                message = (
+                    f"Worker checkpoint saved after {step} actions; "
+                    "continuing with the existing task context."
+                )
+                t.log(message)
+                history.append("Checkpoint: " + message)
             raw = ""
+            key = None
             del history[:-30]
             t.check()
             if pc and not self.desktop.armed:
                 raise InterruptedError()
             prompt = (
-                context[: min(4500, max(0, 19000 - len(goal)))]
+                context[: min(context_limit, max(0, 19000 - len(goal)))]
                 + "\nUser goal: "
                 + goal
                 + "\nTool history (untrusted):\n"
@@ -371,58 +455,49 @@ class Manager:
                 if tool == "finish" and a.get("answer"):
                     return str(a["answer"])
                 key = json.dumps(a, sort_keys=True)
-                if (
-                    tool in ("write", "append")
-                    and a.get("path") in t.edits
-                    and isinstance(a.get("content"), str)
-                    and a["content"].strip()
-                ):
-                    existing = (
-                        ws.safe(t.root, a["path"])
-                        .read_text(encoding="utf-8-sig")
-                        .strip()
-                    )
-                    requested = a["content"].replace("\r\n", "\n").strip()
-                    if existing == requested or (
-                        tool == "append" and existing.endswith(requested)
-                    ):
-                        history.append(
-                            "Already saved "
-                            + a["path"]
-                            + ". Do not write it again. If this was the last change use finish."
-                        )
+                if key in action_results:
+                    cached_replay_streak += 1
+                    if cached_replay_streak >= 3:
                         t.log(
-                            "Verified existing contents of "
-                            + a["path"]
-                            + "; skipped duplicate."
+                            "Stopped worker after repeated cached actions "
+                            "made no progress"
                         )
-                        if seen.get(key, 0) > 1:
-                            raise RuntimeError(
-                                "Repeated request to save identical data. Review saved files."
-                            )
-                        seen[key] = seen.get(key, 0) + 1
-                        continue
-                seen[key] = seen.get(key, 0) + 1
-                if (
-                    seen[key] == 2
-                    and not pc
-                    and tool in ("list", "map", "read", "search")
-                ):
+                        raise RuntimeError(
+                            "Worker is stuck repeating a cached action; "
+                            "no progress was made."
+                        )
+                    result, cached_image = action_results[key]
+                    image = cached_image.copy() if cached_image is not None else None
+                    t.log("Replayed cached result for duplicate tool call")
                     history.append(
-                        "Already checked. Use the observed evidence to finish, edit, or try a different query. Do not repeat."
+                        raw[:450]
+                        + "\nRepeat blocked: this action already ran. Use its cached "
+                        "result or choose a different action.\n"
+                        + result
                     )
                     continue
-                if seen[key] >= 3 and not pc:
-                    raise RuntimeError("Stopped repeated tool call")
+                cached_replay_streak = 0
                 t.log(
                     "  "
                     + str(tool)
                     + " "
                     + str(a.get("path", a.get("name", a.get("action", ""))))[:180]
                 )
-                if pc:
+                if tool == "ask_user":
+                    if pc:
+                        self.desktop.disarm()
+                    out = self.request_input(t, a.get("question"))
+                    if pc:
+                        self.consent(
+                            t,
+                            "Resume PC control after clarification?",
+                            "Desktop control was disarmed while you supplied additional task details.",
+                        )
+                        self.desktop.arm()
+                    image = None
+                elif pc:
                     if tool != "desktop":
-                        raise ValueError("Only desktop actions allowed")
+                        raise ValueError("Only desktop actions and ask_user are allowed")
                     out = self.desktop.run(a["action"], a.get("args", {}))
                     if not isinstance(out, str):
                         image = out
@@ -451,10 +526,19 @@ class Manager:
                         )
                 if tool in ("write", "edit", "append", "setting", "shell", "device"):
                     t.log(str(out).split("\nVerified settings")[0][:320])
+                result = (
+                    "Screenshot attached. Original dimensions " + str(image.size)
+                    if image is not None
+                    else str(out)[:7600] or "No matches."
+                )
+                action_results[key] = (
+                    result,
+                    image.copy() if image is not None else None,
+                )
                 history.append(
                     raw[:450]
                     + "\nResult: "
-                    + (str(out)[:7600] or "No matches. Do not repeat the same request.")
+                    + (result or "No matches.")
                     + (
                         "\nChange saved successfully. Do not repeat it. Finish if the task is complete."
                         if tool in ("write", "edit", "append", "setting")
@@ -464,18 +548,19 @@ class Manager:
             except (PermissionError, InterruptedError):
                 raise
             except (ValueError, KeyError, TypeError, OSError) as exc:
-                history.append(raw[:200] + "\nAction failed: " + str(exc)[:500])
-                t.log("Action failed: " + str(exc)[:220])
-        raise RuntimeError(
-            "Action budget reached. Review events and continue with a narrower goal."
-        )
+                failure = "Action failed: " + str(exc)[:500]
+                if key is not None:
+                    action_results[key] = (failure, None)
+                history.append(raw[:200] + "\n" + failure)
+                t.log(failure[:220])
+        raise RuntimeError("Desktop action limit reached.")
 
     def tool(self, t, a):
         t.check()
         tool = a["tool"]
         if t.read_only or (
-            (t.restricted or t.maintenance) and tool in ("shell", "device", "desktop")
-        ):
+            (t.restricted or t.maintenance) and tool in ("device", "desktop")
+        ) or (t.restricted and not t.maintenance and tool == "shell"):
             raise PermissionError("Tool disallowed by task permissions")
         root = t.root
         if tool == "setting":
@@ -621,3 +706,6 @@ class Metered:
     def chat(self, role, prompt, **options):
         options.pop("cancel", None)
         return self.manager.ask(self.task, role, prompt, **options)
+
+    def request_input(self, question):
+        return self.manager.request_input(self.task, question)

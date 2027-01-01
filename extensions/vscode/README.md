@@ -13,4 +13,6 @@ Use a local mananbot task server from a trusted Windows folder. This extension r
 
 Ask, edit and diagnostic prompts use read-only mode. Cancel an active task using its progress notification. Closing VS Code can leave an agent running. Check the GUI to confirm its status.
 
+Delegated tasks checkpoint every 10 worker actions by default and use 80,000 total tokens. Configure `mananbot.maxSteps` to change the checkpoint interval, and `mananbot.seconds`, `mananbot.tokenBudget`, and `mananbot.thinking` to tune the remaining task settings. The token budget must remain finite; the local API rejects invalid or unlimited values.
+
 The extension reads the bearer token from `local_agent\.mananbot\api.token` and sends requests only to `127.0.0.1:8765`. Use trusted workspaces and a trusted server. Keep secrets out of prompts and selections. Answers and task events may appear in local logs. The extension does not automatically upload an entire file or repository.

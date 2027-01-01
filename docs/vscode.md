@@ -25,6 +25,8 @@ The extension uses Node's HTTP client with a fixed IPv4 loopback address on port
 
 All tasks enter through the same lightweight front agent. The request does not select a worker or supervisor. A read-only request still follows the routing and review process, with no file access, tools or saved project memory. Selection and diagnostic commands pass their input inline. The extension does not send attachments automatically. Maintenance requests are available only in the GUI.
 
+If a worker needs essential information, the task status becomes `waiting_input` and the manager hosting the API prompts for an answer (the GUI for GUI-hosted API tasks, or the terminal for `serve`). The extension keeps polling while the task waits. Canceling the prompt cancels the task.
+
 For a local client using the task API, add an optional `attachments` array of project-relative filenames to a delegated request. Each name refers to a file already in the authorized project. Do not include absolute paths or upload file contents in this array. For example, a `POST /tasks` body could contain the following fields.
 
 ```json

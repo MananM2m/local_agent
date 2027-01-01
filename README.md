@@ -15,7 +15,7 @@ Type your request in **Project**. **Attach files** accepts up to eight local fil
 ```mermaid
 flowchart TD
     U[Request and optional files] --> F[Lightweight front agent]
-    F --> D{Over any threshold?}
+    F --> D{Programming task or over threshold?}
     D -- No --> L[Front agent directs and reviews]
     D -- Yes --> H[Senior agent plans and reviews]
     H --> W[One to four specialist jobs]
@@ -28,11 +28,13 @@ flowchart TD
     C -- No --> S[Report incomplete work]
 ```
 
-The front agent estimates depth and reasoning from 1 to 5 and predicts the output length. The senior supervisor takes over above **2 steps**, **3 reasoning**, or **1,200 estimated text tokens**. These are escalation thresholds, not output caps. Adjust them in [routing.json](routing.json). Workers execute sequentially. The front agent passes approved text through unchanged to preserve code and formatting.
+The front agent estimates depth and reasoning from 1 to 5 and predicts the output length. The senior supervisor takes over above **2 steps**, **3 reasoning**, or **1,200 estimated text tokens**; code implementation, modification, repair, and testing tasks also go to the senior supervisor for planning even when small. These are escalation thresholds, not output caps. Adjust them in [routing.json](routing.json). If essential details are missing, the architect can pause to ask you clarifying questions before delegating. Workers execute sequentially. Programming plans separate implementation, test authoring, and test execution; the test worker runs the relevant tests after the earlier jobs, and the architect reviews every subtask result together. Test execution requires shell access and a successful command. In read-only mode the worker can prepare tests but cannot execute them. The front agent passes approved text through unchanged to preserve code and formatting.
+
+Each worker is limited to the exact subtask assigned by the front agent or architect. If a worker needs essential information, the task pauses and asks you in the GUI or CLI; your answer is passed back to that worker. Canceling the question cancels the task. Repeated identical tool actions reuse the original result instead of running the action again.
 
 In the GUI, **Thinking power** ranges from **Auto** to **Max**. Max sends every task to the senior supervisor for planning and review. Specialist workers still execute the jobs. **High** escalates moderate work sooner.
 
-**Token limit** defaults to 80,000. **Infinite** removes the total token limit and ordinary worker step and revision limits. Use **Stop** to cancel. Per-call limits, tool permissions, repeated-action checks, and desktop session limits still apply.
+**Token limit** defaults to 80,000. **Infinite** removes the total token limit and ordinary worker revision limits. Use **Stop** to cancel. Per-call limits, tool permissions, repeated-action checks, and desktop session limits still apply.
 
 With a finite budget, the default limit is three attempts including the first draft. A rejected result gets specific feedback. After a shell command, device action or desktop session, failed review stops the task to avoid replaying side effects. Project edits are applied as you approve them and may remain after a failed review. Media stays in temporary storage until review succeeds. Review uses bounded excerpts, syntax checks on edited Python files and descriptions from the vision or audio model. It can miss mistakes.
 
@@ -55,17 +57,18 @@ See [Model instructions](docs/model-instructions.md) for the prompts used by wor
 
 ## Maintain mananbot
 
-Open **Maintain mananbot** to work on this installation. The same front agent routes your requests to a worker that can read, search and edit mananbot's own files. Try these requests.
+Open **Maintain mananbot** to work on this installation. The front agent can route audits and code changes through the architect, implementation, test-authoring and test-execution jobs. Try these requests.
 
 - “Find where mananbot decides whether to escalate. Explain the current limits without changing anything.”
+- “Audit the repository for reliability issues, fix the confirmed problems, and run the focused tests.”
 - “Disable desktop control and keep all other permissions unchanged.”
 - “Trace why the attachment picker rejects my file. Show me a minimal fix.”
 
 Every edit requires **Allow once** on the proposed diff. Read the entire change. Approved source can affect future permissions and will run with your Windows account's privileges when loaded. Restart the app after changing Python code. **Undo edit** takes a checkpoint ID from Activity. Restore changes newest first.
 
-This tab uses the installation folder, a separate task list and the last four completed exchanges as short, in-memory excerpts. Use **Clear maintenance chat** to forget it. Save any undo IDs you need first. It disables automatic edits, project memory, command execution, device operations and PC control. Opening it stops the GUI's VS Code API. Turn the API back on under **Project** when needed.
+This tab uses the installation folder, a separate task list and the last four completed exchanges as short, in-memory excerpts. Use **Clear maintenance chat** to forget it. Adapter source and tests can be changed when relevant; live device operations and PC control remain outside Maintain. Relevant PowerShell test/build commands require individual approval and can access files and the network as your Windows user; approve only commands you understand. Opening this tab stops the GUI's VS Code API. Turn the API back on under **Project** when needed.
 
-[permissions.json](permissions.json) and [routing.json](routing.json) are read when each task starts. Turning a permission on allows a capability under its usual approval rules. The maintenance tab can repair settings even when ordinary project edits are disabled.
+[permissions.json](permissions.json) and [routing.json](routing.json) are read when each task starts. Turning a permission on allows a capability under its usual approval rules. The maintenance tab can repair settings even when ordinary project edits are disabled. Keep the one-resident-model configuration for predictable GPU use; model installation checks the 100 GB managed-storage cap and preserves 2 GB of free disk space.
 
 | Setting | Effect when false |
 | --- | --- |
@@ -90,7 +93,7 @@ These controls govern agent tools. They do not sandbox Windows, take away manual
 .\mananbot.cmd devices
 ```
 
-The CLI waits for `allow` at each approval. `--auto-edit` approves ordinary file edits and new media outputs for that task. It never grants PowerShell or device approval. `--restricted` also disables external execution. Time and token limits are checked between agent calls. A call already running can exceed the budget. The tool loop defaults to 10 steps per worker and the planning and worker messages share a soft 80,000-token task budget. Media operations have separate limits.
+The CLI waits for `allow` at each approval. `--auto-edit` approves ordinary file edits and new media outputs for that task. It never grants PowerShell or device approval. `--restricted` also disables external execution. Time and token limits are checked between agent calls. A call already running can exceed the budget. The tool loop automatically checkpoints and continues after the configured `--max-steps` interval (10 actions by default), retaining the worker's recent history and duplicate-action cache. The planning and worker messages share a soft 80,000-token task budget by default; reaching the token or time budget, cancellation, and desktop limits still stop work. Media operations have separate limits.
 
 Each ordinary file edit logs an undo ID. Use **Undo edit** or `.\mananbot.cmd --root C:\dev\widget undo ID`. Restore edits newest first. The application refuses to overwrite newer content. Undo cannot reverse shell, media, desktop or hardware actions. Stop and failure can leave partial files. Check the actual diff and run tests before merging.
 

@@ -61,3 +61,19 @@ def test_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "reserve", lambda *a: None)
     store.fetch(dict(sha=sha, size=8, url="https://example.invalid/model"), path)
     assert path.read_bytes() == b"complete"
+
+
+def test_install_disk_usage_is_cached_per_run(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    tools = tmp_path / "tools"
+    venv = tmp_path / ".venv"
+    for folder in (home, tools, venv):
+        folder.mkdir()
+    monkeypatch.setattr(store, "HOME", home)
+    monkeypatch.setattr(store, "TOOLS", tools)
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    (home / "model.gguf").write_bytes(b"model")
+    budget = store.DiskUsage()
+    assert budget.measure() == 5
+    (tools / "engine.exe").write_bytes(b"new")
+    assert budget.measure() == 5

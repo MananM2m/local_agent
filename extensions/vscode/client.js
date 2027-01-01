@@ -51,8 +51,8 @@ async function request(route, body, folder) {
 function createClient(transport, getFolder) {
   const send = transport || ((route, body) => request(route, body, getFolder?.()));
   return {
-    async submit(root, prompt, readOnly) {
-      const task = await send('/tasks', {root, prompt, read_only: readOnly});
+    async submit(root, prompt, readOnly, options = {}) {
+      const task = await send('/tasks', {root, prompt, read_only: readOnly, ...options});
       if (typeof task.id !== 'string' || !/^[\w-]{1,128}$/.test(task.id)) throw Error('Invalid task ID.');
       if (readOnly && task.read_only !== true) {
         await send('/tasks/' + task.id + '/cancel', {}).catch(() => {});

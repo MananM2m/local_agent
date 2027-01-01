@@ -61,8 +61,14 @@ STRING = {"type": "string"}
 BOOL = {"type": "boolean"}
 SCALE = {"type": "integer", "enum": [1, 2, 3, 4, 5]}
 KIND = {"type": "string", "enum": list(KINDS)}
+STAGE = {
+    "type": "string",
+    "enum": ["work", "implementation", "test_authoring", "test_execution"],
+}
 ROUTE = obj(
     kind=KIND,
+    programming=BOOL,
+    implementation=BOOL,
     depth=SCALE,
     reasoning=SCALE,
     output_tokens={"type": "integer"},
@@ -70,11 +76,11 @@ ROUTE = obj(
 )
 PLAN = obj(
     criteria=STRING,
+    question=STRING,
     tasks={
         "type": "array",
-        "minItems": 1,
-        "maxItems": 4,
-        "items": obj(kind=KIND, goal=STRING),
+        "minItems": 0,
+        "items": obj(kind=KIND, stage=STAGE, goal=STRING),
     },
 )
 GRADE = obj(feedback=STRING, passed=BOOL)
@@ -99,6 +105,8 @@ ROUTER = (
 Estimate depth as dependent steps from 1 to 5 (1 single response or render, 2 small edit, 3 multiple files, 4 coordinated components, 5 full system).
 Estimate reasoning 1-5 (1 simple writing, 2 ordinary code, 3 analysis, 4 complex debugging or design, 5 research-level).
 output_tokens is the estimated number of TEXT tokens in the finished answer or code, 100 for a single media file, about 1.4 per English word. Use at least 1. Estimate effort, not prompt length.
+Set programming=true for code work, including test-only tasks; otherwise false.
+Set implementation=true when the user asks for code to be created or changed; otherwise false.
 Examples: a single illustration = image,1,1,100. Write a poem = text,1,1,100. Create hello.py = project,2,2,100. Implement a multi-file application with tests = project,4,4,2500.
 criteria is one short, concrete acceptance checklist."""
 )
@@ -108,13 +116,24 @@ PLANNER = (
     + "\n"
     + ROLES
     + """
-Reassess the lightweight estimate. Assign 1 to 4 ordered, self-contained jobs. Prefer one job for work that belongs together. Preserve exact filenames and requirements. Include test requirements with the implementation. Do not add review jobs. Provide short overall acceptance criteria. Delegate all content creation."""
+Reassess the lightweight estimate. Assign ordered, self-contained jobs. Prefer one job for work that belongs together. Preserve exact filenames and requirements.
+If essential information is missing to make a useful plan, set question to one concise question for the user. Otherwise set question to an empty string. When question is nonempty, tasks may be empty or provisional and will be discarded; do not delegate work until the question is answered. After the answer, plan again and ask another question only if essential.
+For programming tasks (programming=true), label code-change jobs implementation. If implementation=true, include at least one implementation job. Add a separate test_authoring job to write focused test cases. Add a separate test_execution job after all implementation and test-authoring jobs; run relevant tests and report the exact command and outcome. Keep test_execution last. If read-only access prevents execution, include test_authoring but omit test_execution and never claim tests ran. Use stage work for non-programming tasks. Each job owns only its assigned subtask. Do not add review jobs. Provide short overall acceptance criteria. Delegate all content creation."""
 )
 GRADER = (
     """GRADE the actual candidate against the original request and acceptance criteria. """
     + RULES
     + """
-Pass if all material requirements are met. Compare files, tool results and independent media observations where provided. A claim of success alone is insufficient. Do not require tests unless requested or claim a command ran without evidence. Do not penalize incidental details or a lack of explanation when only output was requested. On failure give a short, actionable correction for the producer in feedback. Before deciding, record a short factual comparison of expected and observed features in feedback. Any contradiction is a fail."""
+Pass only if all material requirements and acceptance criteria are met.
+Review every planned subtask result together for a coherent, integrated outcome.
+Compare files, tool results and independent media observations where provided.
+For programming tasks, verify that test_authoring created focused cases covering the
+changes. For editable tasks, verify that test_execution ran relevant tests successfully.
+For read-only tasks, assess proposed tests without requiring file changes or execution.
+A claim alone is insufficient. Do not claim a command ran without evidence. Do not
+penalize incidental details or lack of explanation when only output was requested. On
+failure, give a short, actionable correction for the producer. Record a factual
+comparison of expected and observed features in feedback. Any contradiction is a fail."""
 )
 GATE = (
     """DELIVER as the front agent. """
@@ -134,7 +153,11 @@ def check(value, schema):
     elif kind == "array":
         if (
             type(value) is not list
-            or not schema["minItems"] <= len(value) <= schema["maxItems"]
+            or len(value) < schema.get("minItems", 0)
+            or (
+                "maxItems" in schema
+                and len(value) > schema["maxItems"]
+            )
         ):
             raise ValueError("Invalid delegation count")
         for item in value:
@@ -143,6 +166,89 @@ def check(value, schema):
         "enum" in schema and value not in schema["enum"]
     ):
         raise ValueError("Invalid decision type or value")
+
+
+def validate_plan(plan, programming=False, implementation=False, read_only=False):
+    if not plan["tasks"]:
+        raise ValueError("Plans need at least one job")
+    if not programming:
+        return
+    stages = [task["stage"] for task in plan["tasks"]]
+    if "work" in stages:
+        raise ValueError("Programming plans must assign a programming-specific stage")
+    if "test_authoring" not in stages:
+        raise ValueError("Programming plans need a separate test_authoring job")
+    if implementation and "implementation" not in stages:
+        raise ValueError("Code-change plans need an implementation job")
+    implementation_indices = [
+        index for index, stage in enumerate(stages) if stage == "implementation"
+    ]
+    if implementation_indices and max(implementation_indices) > stages.index(
+        "test_authoring"
+    ):
+        raise ValueError("Implementation must precede test authoring")
+    if read_only:
+        if "test_execution" in stages:
+            raise ValueError("Read-only plans cannot execute tests")
+        return
+    test_jobs = [
+        task for task in plan["tasks"] if task["stage"] in (
+            "test_authoring",
+            "test_execution",
+        )
+    ]
+    if any(task["kind"] != "project" for task in test_jobs):
+        raise ValueError("Editable test jobs must use project workers")
+    if not stages or stages[-1] != "test_execution":
+        raise ValueError("Programming plans need a final test_execution job")
+    if stages.index("test_authoring") > stages.index("test_execution"):
+        raise ValueError("Test authoring must precede test execution")
+
+
+def repair_plan(plan, programming=False, implementation=False, read_only=False):
+    tasks = plan["tasks"]
+    if not tasks:
+        raise ValueError("Plans need at least one job")
+    if not programming:
+        return
+    stages = [task["stage"] for task in tasks]
+    if "work" in stages:
+        raise ValueError("Programming plans must assign a programming-specific stage")
+    if implementation and "implementation" not in stages:
+        tasks.append(
+            dict(
+                kind="project",
+                stage="implementation",
+                goal="Implement the requested code changes while preserving existing behavior.",
+            )
+        )
+    if "test_authoring" not in stages:
+        tasks.append(
+            dict(
+                kind="project",
+                stage="test_authoring",
+                goal="Add focused tests for the requested behavior and code changes.",
+            )
+        )
+    if read_only:
+        tasks[:] = [task for task in tasks if task["stage"] != "test_execution"]
+    elif "test_execution" not in stages:
+        tasks.append(
+            dict(
+                kind="project",
+                stage="test_execution",
+                goal="Run relevant tests and report the exact command and outcome.",
+            )
+        )
+    if not read_only and any(
+        task["kind"] != "project"
+        for task in tasks
+        if task["stage"] in ("test_authoring", "test_execution")
+    ):
+        raise ValueError("Editable test jobs must use project workers")
+    order = {"implementation": 0, "test_authoring": 1, "test_execution": 2}
+    tasks.sort(key=lambda task: order[task["stage"]])
+    validate_plan(plan, programming, implementation, read_only)
 
 
 def decision(ask, role, system, prompt, schema, limit=220):

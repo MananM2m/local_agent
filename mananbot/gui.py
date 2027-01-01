@@ -155,6 +155,8 @@ def state(task):
         return task.status
     if task.cancel.is_set():
         return "stopping"
+    if task.status == "waiting_input":
+        return "waiting for input"
     return "paused" if task.pause.is_set() else task.status
 
 
@@ -164,6 +166,7 @@ STAGE_INDEX = {
     "Delegating": 0,
     "Producing": 1,
     "Revising": 1,
+    "Waiting for your input": 1,
     "Reviewing": 2,
     "Delivering": 3,
 }
@@ -171,7 +174,11 @@ IMAGE_FORMATS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 
 def progress(task):
-    phase = getattr(task, "phase", "") if state(task) == "running" else ""
+    phase = (
+        getattr(task, "phase", "")
+        if task.status in ("running", "waiting_input")
+        else ""
+    )
     parts = [phase or state(task).capitalize()]
     attempt = getattr(task, "attempt", 0)
     if attempt > 1:
@@ -222,6 +229,8 @@ def task_text(task, details=False):
                 body += "\n\nOUTPUT FILES\n" + "\n".join(map(str, task.artifacts))
         else:
             body += "\n\n" + task.status.upper() + "\n" + task.result
+    elif task.status == "waiting_input":
+        body += "\n\nMANANBOT NEEDS INPUT\n" + task.question
     return body
 
 
@@ -280,7 +289,7 @@ class Panel:
         self.model_window = None
         win.configure(bg=BG)
         self.actions = queue.Queue()
-        self.manager = Manager([project], self.approve)
+        self.manager = Manager([project], self.approve, ask_user=self.ask_user)
         self.project = project = project.resolve(strict=True)
         self.api = None
         self.maintenance = False
@@ -604,7 +613,7 @@ class Panel:
     def welcome(self):
         display(
             self.log,
-            "MANANBOT   /   MAINTENANCE\n\nAsk about mananbot's source code, debug a problem or propose changes to settings and permissions.\n\nReview each edit before it is applied. Restart mananbot after changing its source. This chat is saved separately. The VS Code API is off here."
+            "MANANBOT   /   MAINTENANCE\n\nAsk for a source or workflow audit, a focused code fix, targeted tests, or a settings and permissions change. Adapter source and tests can be changed when relevant; live device operations remain in Project.\n\nReview every edit. PowerShell commands require individual approval and can access files and the network as your Windows user. No PC or hardware controls are available here. Avoid broad installs, downloads, deletions or resource-heavy work unless requested. Restart mananbot after changing Python source. This chat is saved separately. The VS Code API is off here."
             if self.maintenance
             else "MANANBOT\n\nDescribe your task below. You can attach files from the open project.\n\nChats save locally. Enable Recall chats to reuse past answers.\n\nI’ll choose the right tools, review the result and request revisions when needed. Open Activity to see the steps.\n\nDesktop access requires approval. Press Ctrl+Alt+F8 to disarm it.",
         )
@@ -1087,6 +1096,53 @@ class Panel:
                 return False
         return bool(result and result[0] and not t.cancel.is_set())
 
+    def ask_user(self, t, question):
+        done = threading.Event()
+        result = []
+
+        def eligible():
+            return (
+                not self.closing
+                and not t.cancel.is_set()
+                and t.status == "waiting_input"
+                and self.in_context(t)
+            )
+
+        def show():
+            if not eligible():
+                done.set()
+                return
+            while eligible():
+                answer = simpledialog.askstring(
+                    "Clarification needed",
+                    "Task: "
+                    + t.prompt
+                    + "\n\n"
+                    + question
+                    + "\n\nCancel to stop this task.",
+                    parent=self.win,
+                )
+                if answer is None:
+                    result.append(None)
+                    done.set()
+                    return
+                if answer.strip() and len(answer) <= 18000:
+                    result.append(answer)
+                    done.set()
+                    return
+                messagebox.showwarning(
+                    "Answer required",
+                    "Enter an answer of at most 18000 characters, or cancel to stop the task.",
+                    parent=self.win,
+                )
+            done.set()
+
+        self.actions.put(show)
+        while not done.wait(0.2):
+            if t.cancel.is_set():
+                return None
+        return result[0] if result else None
+
     def tick(self):
         if self.closing:
             return
@@ -1160,8 +1216,9 @@ class Panel:
         if new == self.revision:
             return
         available = t and t.status not in FINAL and not t.cancel.is_set()
-        self.stop_button["state"] = self.pause_button["state"] = (
-            "normal" if available else "disabled"
+        self.stop_button["state"] = "normal" if available else "disabled"
+        self.pause_button["state"] = (
+            "normal" if available and t.status != "waiting_input" else "disabled"
         )
         self.pause_button["text"] = (
             "Resume" if available and t.pause.is_set() else "Pause"

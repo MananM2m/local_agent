@@ -23,6 +23,7 @@ The hotkey stops subsequent desktop input and attempts to release held keys and
 drag buttons. It cannot recall dispatched input or terminate an external program.
 A separate guard thread monitors the hotkey while local inference is running.
 A frozen Python process can prevent the guard from responding.
+If a desktop worker needs clarification, desktop control is disarmed while you answer and requires a fresh approval before it resumes.
 
 `Desktop.run(action, args)` accepts these actions.
 

@@ -15,6 +15,8 @@ def route(kind="text", **changes):
     return dict(
         dict(
             kind=kind,
+            programming=False,
+            implementation=False,
             depth=1,
             reasoning=1,
             output_tokens=50,
@@ -60,7 +62,7 @@ def run(m, root, *answers, prompt="do it", **kw):
     m.engine.answers.extend(answers)
     task = m.submit(root, prompt, **kw)
     end = time.monotonic() + 5
-    while task.status in ("running", "queued"):
+    while task.status in ("running", "queued", "waiting_input"):
         assert time.monotonic() < end
         time.sleep(0.01)
     return task
@@ -81,6 +83,89 @@ def test_revise_and_preserve_text(session, tmp_path):
     assert all(j["status"] == "approved" for j in t.jobs)
 
 
+def test_text_worker_pauses_for_required_input(session, tmp_path):
+    observed = []
+
+    def answer(task, question):
+        observed.append((task.status, task.snapshot()["question"], question))
+        return "Python"
+
+    session.ask_user_callback = answer
+    t = run(
+        session,
+        tmp_path,
+        route("text"),
+        dict(tool="ask_user", question="Which language should the example use?"),
+        dict(tool="finish", answer="Here is the Python example."),
+        OK,
+    )
+    assert t.status == "done" and t.result == "Here is the Python example."
+    assert observed == [
+        (
+            "waiting_input",
+            "Which language should the example use?",
+            "Which language should the example use?",
+        )
+    ]
+    assert t.question == ""
+    assert any("Clarification received" in event for event in t.events)
+
+
+def test_worker_action_limit_checkpoints_and_continues(session, tmp_path):
+    task = run(
+        session,
+        tmp_path,
+        route("project"),
+        {"tool": "list", "query": "missing"},
+        FINISH,
+        OK,
+        max_steps=1,
+    )
+
+    assert task.status == "done" and task.result == "updated"
+    assert sum("Worker checkpoint saved" in event for event in task.events) == 1
+    assert [role for role, _, _ in session.engine.calls] == [
+        "router",
+        "coder",
+        "coder",
+        "router",
+    ]
+
+
+def test_stops_repeating_cached_actions_without_progress(session, tmp_path):
+    task = run(
+        session,
+        tmp_path,
+        route("project"),
+        {"tool": "list", "query": "missing"},
+        {"tool": "list", "query": "other"},
+        {"tool": "list", "query": "missing"},
+        {"tool": "list", "query": "other"},
+        {"tool": "list", "query": "missing"},
+        max_steps=1,
+    )
+
+    assert task.status == "failed"
+    assert "repeating a cached action" in task.result
+    assert sum("Replayed cached result" in event for event in task.events) == 2
+    assert any(
+        "Stopped worker after repeated cached actions" in event
+        for event in task.events
+    )
+
+
+def test_cancelled_clarification_cancels_the_task(session, tmp_path):
+    session.ask_user_callback = lambda task, question: None
+    t = run(
+        session,
+        tmp_path,
+        route("text"),
+        dict(tool="ask_user", question="Which language?"),
+    )
+    assert t.status == "cancelled"
+    assert t.cancel.is_set()
+
+
 def test_stop_on_limit(session, tmp_path):
     t = run(session, tmp_path, route(), *(["bad draft", NO] * 3))
     assert t.status == "failed" and t.attempt == 3 and "bad draft" not in t.result
@@ -93,7 +178,9 @@ def test_stop_on_limit(session, tmp_path):
 def test_escalation_boundaries(session, tmp_path, field, limit):
     assert not session.policy.escalation(route(**{field: limit}))
     plan = dict(
-        criteria="correct", tasks=[dict(kind="code", goal="senior instructions")]
+        criteria="correct",
+        question="",
+        tasks=[dict(kind="code", stage="work", goal="senior instructions")],
     )
     t = run(
         session,
@@ -123,6 +210,184 @@ def test_escalation_boundaries(session, tmp_path, field, limit):
         "router",
     ]
     assert "senior instructions" in session.engine.calls[2][1]
+
+
+def test_architect_pauses_for_clarification_before_delegating(session, tmp_path):
+    observed = []
+
+    def answer(task, question):
+        observed.append((task.status, task.snapshot()["question"], question))
+        return "Use Python and support basic trig functions."
+
+    session.ask_user_callback = answer
+    initial_plan = dict(
+        criteria="Create the requested example",
+        question="Which language and functions should it support?",
+        tasks=[],
+    )
+    clarified_plan = dict(
+        criteria="Create the requested example",
+        question="",
+        tasks=[dict(kind="text", stage="work", goal="Draft the example")],
+    )
+    t = run(
+        session,
+        tmp_path,
+        route("text", depth=3),
+        initial_plan,
+        clarified_plan,
+        dict(tool="finish", answer="Python example with basic trigonometry."),
+        OK,
+        dict(deliver=True),
+        prompt="Create a calculator example",
+    )
+
+    assert t.status == "done"
+    assert observed == [
+        (
+            "waiting_input",
+            "Which language and functions should it support?",
+            "Which language and functions should it support?",
+        )
+    ]
+    assert "Use Python and support basic trig functions." in session.engine.calls[2][1]
+    assert t.jobs[0]["goal"] == "Create a calculator example"
+
+
+def test_programming_plan_delegates_test_authoring_and_execution(
+    session, tmp_path, monkeypatch
+):
+    session.approve = lambda *args: True
+    monkeypatch.setattr(
+        workspace, "shell", lambda *args: "Exit 0\n3 passed"
+    )
+    incomplete_plan = dict(
+        criteria="Calculator works and tests pass",
+        question="",
+        tasks=[
+            dict(kind="project", stage="implementation", goal="Implement calculator"),
+            dict(kind="project", stage="test_execution", goal="Run calculator tests"),
+        ],
+    )
+    task = run(
+        session,
+        tmp_path,
+        route("project", programming=True, implementation=True),
+        incomplete_plan,
+        dict(
+            tool="finish",
+            answer="implemented calculator\n" + "x" * 5000 + "\nimplementation-end",
+        ),
+        dict(
+            tool="write",
+            path="test_calculator.py",
+            content="def test_calculator():\n    assert 1 + 1 == 2\n",
+        ),
+        dict(tool="finish", answer="tests added"),
+        dict(tool="shell", command="pytest"),
+        dict(tool="finish", answer="tests run: 3 passed"),
+        OK,
+        dict(deliver=True),
+        prompt="Create a calculator",
+        auto=True,
+    )
+    assert task.status == "done"
+    assert task.supervisor == "architect"
+    assert task.jobs[-1]["shell_exits"] == [0]
+    assert [job["stage"] for job in task.jobs] == [
+        "implementation",
+        "test_authoring",
+        "test_execution",
+    ]
+    assert "test_authoring" in session.engine.calls[1][2]
+    architect_review = session.engine.calls[-2][1]
+    assert all(
+        result in architect_review
+        for result in ("implemented", "tests added", "tests run")
+    )
+    test_authoring_prompt = session.engine.calls[3][1]
+    assert "implementation-end" in test_authoring_prompt
+    test_execution_prompt = session.engine.calls[5][1]
+    assert (
+        "implementation-end" in test_execution_prompt
+        and "tests added" in test_execution_prompt
+    )
+
+
+def test_programming_plans_scale_and_repair_missing_stages():
+    plan = dict(
+        criteria="All modules are implemented and tested",
+        question="",
+        tasks=[
+            dict(kind="project", stage="implementation", goal=f"Implement part {i}")
+            for i in range(5)
+        ],
+    )
+    routing.check(plan, routing.PLAN)
+    routing.repair_plan(plan, programming=True, implementation=True)
+    assert len(plan["tasks"]) == 7
+    assert [job["stage"] for job in plan["tasks"]][-2:] == [
+        "test_authoring",
+        "test_execution",
+    ]
+
+
+def test_read_only_programming_plan_does_not_require_execution(session, tmp_path):
+    task = run(
+        session,
+        tmp_path,
+        route("project", programming=True),
+        dict(
+            criteria="Proposed tests cover the requested behavior",
+            question="",
+            tasks=[
+                dict(
+                    kind="project",
+                    stage="test_authoring",
+                    goal="Propose focused tests without editing files",
+                )
+            ],
+        ),
+        dict(tool="finish", answer="Suggested focused test cases"),
+        OK,
+        dict(deliver=True),
+        read_only=True,
+    )
+    assert task.status == "done"
+    assert [job["stage"] for job in task.jobs] == ["test_authoring"]
+
+
+def test_programming_plan_cannot_pass_without_running_tests(session, tmp_path):
+    session.policy = routing.Policy(max_attempts=1)
+    plan = dict(
+        criteria="Tests pass",
+        question="",
+        tasks=[
+            dict(kind="project", stage="implementation", goal="Implement change"),
+            dict(kind="project", stage="test_authoring", goal="Write tests"),
+            dict(kind="project", stage="test_execution", goal="Run tests"),
+        ],
+    )
+    task = run(
+        session,
+        tmp_path,
+        route("project", programming=True, implementation=True),
+        plan,
+        FINISH,
+        dict(
+            tool="write",
+            path="test_calculator.py",
+            content="def test_calculator():\n    assert 1 + 1 == 2\n",
+        ),
+        dict(tool="finish", answer="tests added"),
+        FINISH,
+        FINISH,
+        OK,
+        prompt="Fix the implementation",
+        auto=True,
+    )
+    assert task.status == "failed"
+    assert "Required test execution did not run a shell command" in task.result
 
 
 def test_invalid_decision(session, tmp_path):
@@ -256,10 +521,84 @@ def test_maintenance_approval_and_recovery(session, install, tmp_path, allow):
         assert not session.maintenance_context()
 
 
-@pytest.mark.parametrize("tool", ["shell", "device", "desktop"])
+@pytest.mark.parametrize("tool", ["device", "desktop"])
 def test_maintenance_blocks_external_actions(session, install, tool):
     t = run(session, install, route("project"), dict(tool=tool), maintenance=True)
     assert t.status == "failed" and "PermissionError" in t.result
+
+
+def test_maintenance_runs_approved_project_commands(session, install, monkeypatch):
+    seen = []
+    session.approve = lambda task, title, detail: seen.append((title, detail)) or True
+    monkeypatch.setattr(workspace, "shell", lambda *args: "Exit 0\n2 passed")
+    task = run(
+        session,
+        install,
+        route("project"),
+        dict(tool="shell", command="pytest -q tests/test_agent.py"),
+        FINISH,
+        OK,
+        maintenance=True,
+    )
+    assert task.status == "done"
+    assert task.exits == [0]
+    assert len(seen) == 1 and "PowerShell" in seen[0][0]
+
+
+def test_maintenance_plans_and_verifies_code_fixes(session, install, monkeypatch):
+    session.approve = lambda *args: True
+    monkeypatch.setattr(workspace, "shell", lambda *args: "Exit 0\n2 passed")
+    task = run(
+        session,
+        install,
+        route("project", programming=True, implementation=True),
+        dict(
+            criteria="Fix is implemented and tests pass",
+            question="",
+            tasks=[
+                dict(kind="project", stage="implementation", goal="Add the fix"),
+                dict(kind="project", stage="test_authoring", goal="Write a focused test"),
+                dict(kind="project", stage="test_execution", goal="Run the focused test"),
+            ],
+        ),
+        dict(tool="write", path="fix.py", content="def fixed():\n    return True\n"),
+        FINISH,
+        dict(
+            tool="write",
+            path="test_fix.py",
+            content="from fix import fixed\n\n\ndef test_fixed():\n    assert fixed()\n",
+        ),
+        FINISH,
+        dict(tool="shell", command="pytest -q test_fix.py"),
+        FINISH,
+        OK,
+        dict(deliver=True),
+        prompt="Fix the confirmed bug and add a focused test",
+        maintenance=True,
+    )
+    assert task.status == "done"
+    assert [job["stage"] for job in task.jobs] == [
+        "implementation",
+        "test_authoring",
+        "test_execution",
+    ]
+    assert task.edits == ["fix.py", "test_fix.py"]
+    assert task.exits == [0]
+
+
+def test_maintenance_respects_disabled_shell_permission(session, install):
+    settings = access.defaults()
+    settings["shell"] = False
+    (install / "permissions.json").write_text(json.dumps(settings))
+    session.approve = lambda *args: pytest.fail("disabled shell requested approval")
+    task = run(
+        session,
+        install,
+        route("project"),
+        dict(tool="shell", command="pytest"),
+        maintenance=True,
+    )
+    assert task.status == "failed" and "Shell disabled" in task.result
 
 
 def test_invalid_config_or_python_cannot_reach_approval(session, install):
@@ -330,7 +669,11 @@ def test_setting_tool_is_scoped_reviewed_and_reversible(
 
 
 def test_max_thinking_escalates_simple_task(session, tmp_path):
-    plan = dict(criteria="correct", tasks=[dict(kind="text", goal="respond")])
+    plan = dict(
+        criteria="correct",
+        question="",
+        tasks=[dict(kind="text", stage="work", goal="respond")],
+    )
     result = run(
         session, tmp_path, route(), plan, "answer", OK, dict(deliver=True), thinking=2
     )

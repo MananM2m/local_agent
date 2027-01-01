@@ -87,6 +87,18 @@ def test_events(panel, tmp_path):
     assert panel.stop_button["state"] == "disabled"
 
 
+def test_clarification_is_prompted_and_returned(panel, tmp_path):
+    task = Task(tmp_path, "create a calculator", status="waiting_input")
+    task.question = "Which language should it use?"
+    with (
+        patch.object(gui.simpledialog, "askstring", return_value="Python") as ask,
+        patch.object(panel.actions, "put", side_effect=lambda action: action()),
+    ):
+        assert panel.ask_user(task, task.question) == "Python"
+    ask.assert_called_once()
+    assert "Which language should it use?" in ask.call_args.args[1]
+
+
 def test_attachment_selection(panel, tmp_path):
     (tmp_path / "code").mkdir()
     first = tmp_path / "code" / "hello world.py"
@@ -409,11 +421,20 @@ def test_sidebar_restart_and_deleted_memory(application, tmp_path, monkeypatch):
     def send(view, prompt):
         view.prompt.insert("1.0", prompt)
         view.run()
-        for _ in range(200):
-            if view.latest.status == "done":
-                break
+        deadline = time.monotonic() + 20
+        while (
+            view.latest.status in ("queued", "running", "waiting_input")
+            and time.monotonic() < deadline
+        ):
+            application.update()
             time.sleep(0.01)
-        assert view.latest.status == "done"
+        assert view.latest.status == "done", (
+            view.latest.status,
+            view.latest.result,
+            view.latest.events,
+            view.manager.thread.is_alive(),
+            view.manager.queue.qsize(),
+        )
 
     file = gui.vault.location()
     view = launch()

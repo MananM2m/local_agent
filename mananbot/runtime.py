@@ -57,15 +57,18 @@ class Engine:
             finally:
                 self.lock.release()
 
-    def load(self, role):
+    def load(self, role, cancel=None):
+        if cancel and cancel.is_set():
+            raise InterruptedError()
         weights = current(role)
         proj = (
             current({"vision": "projector", "audio": "audio_projector"}[role])
             if role in ("vision", "audio")
             else None
         )
-        ident = (role, weights, proj, self.profile)
+        ident = (weights, proj, self.profile)
         if self.proc and self.proc.poll() is None and self.ident == ident:
+            self.role = role
             return
         self.close()
         with socket.socket() as sock:
@@ -145,6 +148,9 @@ class Engine:
             raise
         self.ident = ident
         for _ in range(600):
+            if cancel and cancel.is_set():
+                self.close()
+                raise InterruptedError()
             if self.proc.poll() is not None:
                 raise RuntimeError(
                     f"Engine failed to load {role}. See {HOME}/engine.log"
@@ -176,7 +182,9 @@ class Engine:
         cancel=None,
     ):
         with self.lock:
-            self.load(role)
+            self.load(role, cancel)
+            if cancel and cancel.is_set():
+                raise InterruptedError()
             content = [dict(type="text", text=prompt)]
             for image in images:
                 content.append(
@@ -207,30 +215,58 @@ class Engine:
                 if isinstance(structured, dict):
                     body["response_format"]["schema"] = structured
             parts = []
-            with self.http.post(
-                self.url + "/v1/chat/completions",
-                json=body,
-                stream=True,
-                timeout=(5, 180),
-                allow_redirects=False,
-            ) as r:
-                if r.status_code != 200:
-                    raise RuntimeError(r.text[:500])
-                for line in r.iter_lines(chunk_size=256):
-                    if cancel and cancel.is_set():
-                        raise InterruptedError()
-                    if not line.startswith(b"data: ") or line.endswith(b"[DONE]"):
-                        continue
-                    obj = json.loads(line[6:])
-                    if "error" in obj:
-                        raise RuntimeError(str(obj["error"])[:300])
-                    if obj.get("usage"):
-                        self.stats = obj["usage"]
-                    if obj.get("timings"):
-                        self.stats["tps"] = round(
-                            obj["timings"].get("predicted_per_second", 0), 1
-                        )
-                    if obj.get("choices"):
-                        parts.append(obj["choices"][0]["delta"].get("content") or "")
+            finished = threading.Event()
+            process = self.proc
+
+            def interrupt_on_cancel():
+                while not finished.is_set():
+                    if cancel.wait(0.05):
+                        if process and process.poll() is None:
+                            try:
+                                process.kill()
+                            except ProcessLookupError:
+                                pass
+                        return
+
+            watcher = None
+            if cancel is not None and process is not None:
+                watcher = threading.Thread(target=interrupt_on_cancel, daemon=True)
+                watcher.start()
+            try:
+                with self.http.post(
+                    self.url + "/v1/chat/completions",
+                    json=body,
+                    stream=True,
+                    timeout=(5, 180),
+                    allow_redirects=False,
+                ) as r:
+                    if r.status_code != 200:
+                        raise RuntimeError(r.text[:500])
+                    for line in r.iter_lines(chunk_size=256):
+                        if cancel and cancel.is_set():
+                            raise InterruptedError()
+                        if not line.startswith(b"data: ") or line.endswith(b"[DONE]"):
+                            continue
+                        obj = json.loads(line[6:])
+                        if "error" in obj:
+                            raise RuntimeError(str(obj["error"])[:300])
+                        if obj.get("usage"):
+                            self.stats = obj["usage"]
+                        if obj.get("timings"):
+                            self.stats["tps"] = round(
+                                obj["timings"].get("predicted_per_second", 0), 1
+                            )
+                        if obj.get("choices"):
+                            parts.append(
+                                obj["choices"][0]["delta"].get("content") or ""
+                            )
+            except requests.RequestException:
+                if cancel and cancel.is_set():
+                    raise InterruptedError() from None
+                raise
+            finally:
+                finished.set()
+                if watcher:
+                    watcher.join(timeout=0.2)
             self.last = time.monotonic()
             return "".join(parts)

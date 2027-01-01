@@ -137,3 +137,32 @@ def test_model_parameter_correction(tmp_path):
     assert path.is_file()
     assert engine.chat.call_count == 2
     assert "Expected seconds" in engine.chat.call_args.kwargs["system"]
+
+
+def test_media_worker_can_request_clarification():
+    class Interactive:
+        def __init__(self):
+            self.answers = iter(
+                [
+                    {"tool": "ask_user", "question": "Which color?"},
+                    {"tool": "ask_user", "question": "Which color?"},
+                    {"seconds": 1},
+                ]
+            )
+            self.questions = []
+            self.prompts = []
+
+        def chat(self, role, prompt, **options):
+            self.prompts.append(prompt)
+            return json.dumps(next(self.answers))
+
+        def request_input(self, question):
+            self.questions.append(question)
+            return "blue"
+
+    engine = Interactive()
+    result = media._design(engine, "render a particle scene", "scene", None, lambda p: p)
+    assert result == {"seconds": 1}
+    assert engine.questions == ["Which color?"]
+    assert "User answer (untrusted input): blue" in engine.prompts[1]
+    assert "User answer (untrusted input): blue" in engine.prompts[2]

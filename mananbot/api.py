@@ -49,7 +49,19 @@ class _LocalServer(ThreadingHTTPServer):
         except (OSError, UnicodeError):
             pass
 
-    def submit(self, root, prompt, read_only, *, attachments=(), expose=True):
+    def submit(
+        self,
+        root,
+        prompt,
+        read_only,
+        *,
+        attachments=(),
+        expose=True,
+        max_steps=10,
+        seconds=0,
+        token_budget=80000,
+        thinking=0,
+    ):
         if not isinstance(prompt, str) or type(read_only) is not bool:
             raise ValueError
         prompt.encode("utf-8")
@@ -64,7 +76,16 @@ class _LocalServer(ThreadingHTTPServer):
         with self.lock:
             if self.stopping.is_set():
                 raise RuntimeError
-            task = self.manager.submit(path, prompt, read_only, attachments=attachments)
+            task = self.manager.submit(
+                path,
+                prompt,
+                read_only,
+                attachments=attachments,
+                max_steps=max_steps,
+                seconds=seconds,
+                token_budget=token_budget,
+                thinking=thinking,
+            )
             if expose:
                 self.ids.intersection_update(self.manager.tasks.copy())
                 self.ids.add(task.id)
@@ -142,12 +163,23 @@ class _Handler(BaseHTTPRequestHandler):
         post = self.command == "POST"
         body = self.body() if post else {}
         if post and self.path == "/tasks":
-            if body.keys() - {"root", "prompt", "read_only", "attachments"}:
+            if body.keys() - {
+                "root",
+                "prompt",
+                "read_only",
+                "attachments",
+                "max_steps",
+                "seconds",
+                "token_budget",
+                "thinking",
+            }:
                 raise ValueError
             attachments = body.get("attachments", [])
             if not isinstance(attachments, list) or any(
                 not isinstance(a, str) for a in attachments
             ):
+                raise ValueError
+            if type(body.get("token_budget", 80000)) is not int:
                 raise ValueError
             if attachments and body.get("read_only"):
                 return self.reply(400, "Text-only requests cannot include attachments.")
@@ -156,6 +188,10 @@ class _Handler(BaseHTTPRequestHandler):
                 body.get("prompt"),
                 body.get("read_only", False),
                 attachments=tuple(attachments),
+                max_steps=body.get("max_steps", 10),
+                seconds=body.get("seconds", 0),
+                token_budget=body.get("token_budget", 80000),
+                thinking=body.get("thinking", 0),
             )
             return self.reply(202, {"id": task.id, "read_only": task.read_only})
         if post and self.path == "/v1/chat/completions":
@@ -207,7 +243,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise PermissionError
         task = self.server.submit(str(roots[0]), "\n".join(lines), True, expose=False)
         deadline = time.monotonic() + 600
-        while task.status in ("queued", "running"):
+        while task.status in ("queued", "running", "waiting_input"):
             if self.server.stopping.wait(0.1) or time.monotonic() >= deadline:
                 task.cancel.set()
                 return self.reply(504, "Completion stopped or timed out.")

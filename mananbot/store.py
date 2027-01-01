@@ -12,6 +12,21 @@ CACHE.mkdir(parents=True, exist_ok=True)
 LIMIT = 100_000_000_000
 
 
+class DiskUsage:
+    def __init__(self):
+        self.total = None
+
+    def measure(self):
+        if self.total is None:
+            self.total = sum(
+                f.stat().st_size
+                for base in (HOME, TOOLS, ROOT / ".venv")
+                for f in base.rglob("*")
+                if f.is_file()
+            )
+        return self.total
+
+
 def get(url):
     r = requests.get(url, timeout=35)
     r.raise_for_status()
@@ -37,29 +52,32 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def reserve(dest, size):
-    tmp = dest.with_suffix(".part")
-    remaining = max(0, size - (tmp.stat().st_size if tmp.exists() else 0))
-    used = sum(
-        f.stat().st_size
-        for base in (HOME, TOOLS, ROOT / ".venv")
-        for f in base.rglob("*")
-        if f.is_file()
-    )
+def check_space(directory, additional, budget=None):
+    used = budget.measure() if budget else DiskUsage().measure()
     if (
-        used + remaining > LIMIT
-        or shutil.disk_usage(dest.parent).free < remaining + 2_000_000_000
+        used + additional > LIMIT
+        or shutil.disk_usage(directory).free < additional + 2_000_000_000
     ):
         raise RuntimeError("Insufficient space or 100 GB cap")
 
 
-def fetch(entry, dest=None):
+def reserve(dest, size, budget=None):
+    tmp = dest.with_suffix(".part")
+    remaining = max(0, size - (tmp.stat().st_size if tmp.exists() else 0))
+    check_space(dest.parent, remaining, budget)
+
+
+def fetch(entry, dest=None, budget=None):
     sha, size = entry["sha"], entry["size"]
     dest = dest or CACHE / (sha + Path(entry["file"]).suffix)
     if dest.exists() and dest.stat().st_size == size and digest(dest) == sha:
         return dest
     tmp = dest.with_suffix(".part")
-    reserve(dest, size)
+    if tmp.exists() and tmp.stat().st_size > size:
+        tmp.unlink()
+    before_part = tmp.stat().st_size if tmp.exists() else 0
+    before_dest = dest.stat().st_size if dest.exists() else 0
+    reserve(dest, size, budget)
     url = entry.get(
         "url"
     ) or "https://huggingface.co/{repo}/resolve/{rev}/{file}".format(**entry)
@@ -81,6 +99,8 @@ def fetch(entry, dest=None):
                                 raise ValueError("Oversized download")
             if tmp.stat().st_size == size and digest(tmp) == sha:
                 tmp.replace(dest)
+                if budget and budget.total is not None:
+                    budget.total += size - before_part - before_dest
                 return dest
             tmp.unlink()
             raise ValueError("SHA256 mismatch")
@@ -93,6 +113,7 @@ def fetch(entry, dest=None):
 
 def install():
     entries = json.loads((ROOT / "models.json").read_text())
+    budget = DiskUsage()
     for name, e in entries.items():
         print(name, flush=True)
         if "url" in e:
@@ -101,13 +122,20 @@ def install():
             marker = folder / e["sha"]
             if marker.exists():
                 continue
-            archive = fetch(e, TOOLS / (name + ".zip"))
+            archive = fetch(e, TOOLS / (name + ".zip"), budget)
             with zipfile.ZipFile(archive) as z:
+                total = sum(info.file_size for info in z.infolist() if not info.is_dir())
+                check_space(folder, total, budget)
                 z.extractall(folder)
+                if budget.total is not None:
+                    budget.total += total
+                archive_size = archive.stat().st_size
             archive.unlink()
+            if budget.total is not None:
+                budget.total -= archive_size
             marker.touch()
         else:
-            fetch(e)
+            fetch(e, budget=budget)
 
 
 if __name__ == "__main__":

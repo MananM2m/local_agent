@@ -45,7 +45,22 @@ function activate(context, client = createClient(undefined, () => context.global
       location: vscode.ProgressLocation.Notification, cancellable: true,
       title: 'mananbot · ' + folder.name,
     }, async (progress, cancel) => {
-      const id = await client.submit(root, prompt, readOnly);
+      const settings = workspace.getConfiguration('mananbot');
+      const integerSetting = (name, fallback) => {
+        const value = settings.get(name, fallback);
+        if (!Number.isSafeInteger(value)) {
+          throw Error('mananbot.' + name + ' must be a whole number.');
+        }
+        return value;
+      };
+      const thinking = {auto: 0, high: 1, max: 2}[settings.get('thinking', 'auto')];
+      if (thinking === undefined) throw Error('Invalid mananbot.thinking setting.');
+      const id = await client.submit(root, prompt, readOnly, {
+        max_steps: integerSetting('maxSteps', 10),
+        seconds: integerSetting('seconds', 0),
+        token_budget: integerSetting('tokenBudget', 80000),
+        thinking,
+      });
       const label = '[' + folder.name + ' · ' + id.slice(0, 8) + '] ';
       active.add(id);
       log.appendLine(label + 'Submitted');
@@ -77,7 +92,7 @@ function activate(context, client = createClient(undefined, () => context.global
             log.appendLine(label + 'Done\n' + state.result);
             return state.result;
           }
-          if (!['queued', 'running'].includes(state.status)) throw Error('Unknown task status.');
+          if (!['queued', 'running', 'waiting_input'].includes(state.status)) throw Error('Unknown task status.');
           await delay(1200);
         }
       } finally {
