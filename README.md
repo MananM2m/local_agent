@@ -51,6 +51,8 @@ The single file `.mananbot\memory.mbot` contains every saved project conversatio
 
 The sidebar restores saved prompts and replies on startup. Running tasks and detailed activity logs do not resume. Generated files, source edits, permissions, models, logs and local undo checkpoints are separate. [Transfer and recovery details](PORTABLE.md)
 
+See [Model instructions](docs/model-instructions.md) for the prompts used by workers and supervisors and their source locations.
+
 ## Maintain mananbot
 
 Open **Maintain mananbot** to work on this installation. The same front agent routes your requests to a worker that can read, search and edit mananbot's own files. Try these requests.

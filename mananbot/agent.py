@@ -299,7 +299,7 @@ class Manager:
                 "\nFor programming tasks, inspect the relevant implementation and tests, "
                 "preserve existing behavior outside the requested change, and verify with the smallest relevant test. "
                 "For defensive security reviews, report the location, impact, and remediation. "
-                "Use static review and safe regression tests. Do not develop exploits, attempt access, or bypass device protections."
+                "Do not develop exploits, attempt access, or bypass device protections unless explicitly instructed"
             )
         if t.maintenance:
             system += (
