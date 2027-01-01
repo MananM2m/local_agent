@@ -16,6 +16,20 @@ from . import access
 
 
 @dataclass
+class WorkCheckpoint:
+    history: list
+    action_results: dict
+    image: object
+    next_step: int
+
+
+class WorkerStalled(RuntimeError):
+    def __init__(self, checkpoint):
+        super().__init__("Worker repeated cached actions without making progress")
+        self.checkpoint = checkpoint
+
+
+@dataclass
 class Task:
     root: Path
     prompt: str
@@ -347,9 +361,20 @@ class Manager:
             raise RuntimeError("Model returned an empty response")
         return text
 
-    def work(self, t, role, goal, context, pc=False, device=False, context_limit=4500):
-        history = []
-        t.revisions.clear()
+    def work(
+        self,
+        t,
+        role,
+        goal,
+        context,
+        pc=False,
+        device=False,
+        context_limit=4500,
+        checkpoint=None,
+    ):
+        history = checkpoint.history if checkpoint else []
+        if checkpoint is None:
+            t.revisions.clear()
         if not pc:
             names = re.findall(r"[\w./-]+\.[a-zA-Z0-9]{1,9}\b", goal)
             if t.maintenance:
@@ -365,6 +390,14 @@ class Manager:
                 except (ValueError, OSError):
                     pass
         system = SYSTEM + "\n" + TOOLS
+        system += (
+            "\nIf read reports a file does not exist, create it with write instead "
+            "of asking the user for its contents. Read the current file before every "
+            "edit or append, including after any successful write, edit, or append. "
+            "For a large new file, write or append in small cohesive sections rather "
+            "than repeatedly replacing large blocks; read the updated file before "
+            "each further edit or append."
+        )
         if not pc:
             system += (
                 "\nFor programming tasks, inspect the relevant implementation and tests, "
@@ -392,9 +425,11 @@ class Manager:
             "\nDo not repeat a tool action after receiving its result. If a repeated "
             "action is reported as cached, use that result or choose a different action."
         )
-        image = None
-        action_results = {}
+        image = checkpoint.image if checkpoint else None
+        action_results = checkpoint.action_results if checkpoint else {}
         cached_replay_streak = 0
+        consecutive_failures = 0
+        last_failure = None
         if not device:
             system = "\n".join(
                 line
@@ -416,7 +451,8 @@ class Manager:
                 + "\n"
                 + restriction
             )
-        for step in range(16) if pc else count():
+        steps = range(16) if pc else count(checkpoint.next_step if checkpoint else 0)
+        for step in steps:
             if not pc and step and step % t.max_steps == 0:
                 message = (
                     f"Worker checkpoint saved after {step} actions; "
@@ -444,7 +480,7 @@ class Manager:
                     role,
                     prompt,
                     system=system,
-                    limit=1950,
+                    limit=2500,
                     structured=True,
                     images=[image] if image else [],
                 )
@@ -458,13 +494,18 @@ class Manager:
                 if key in action_results:
                     cached_replay_streak += 1
                     if cached_replay_streak >= 3:
-                        t.log(
-                            "Stopped worker after repeated cached actions "
-                            "made no progress"
+                        message = (
+                            "Worker repeated cached actions without making progress."
                         )
-                        raise RuntimeError(
-                            "Worker is stuck repeating a cached action; "
-                            "no progress was made."
+                        t.log("Stalled worker • repeated cached actions")
+                        history.append("Worker safeguard: " + message)
+                        raise WorkerStalled(
+                            WorkCheckpoint(
+                                history,
+                                action_results,
+                                image,
+                                step + 1,
+                            )
                         )
                     result, cached_image = action_results[key]
                     image = cached_image.copy() if cached_image is not None else None
@@ -512,6 +553,25 @@ class Manager:
                             "Device access requires routing and approval"
                         )
                     out = self.tool(t, a)
+                    if tool in ("read", "write", "edit", "append"):
+                        path = a.get("path")
+                        for cached_key, (cached_result, _) in list(
+                            action_results.items()
+                        ):
+                            cached_action = json.loads(cached_key)
+                            if (
+                                cached_action.get("tool")
+                                in ("read", "write", "edit", "append")
+                                and cached_action.get("path") == path
+                                and (
+                                    cached_result.startswith("Action failed:")
+                                    or (
+                                        tool != "read"
+                                        and cached_action.get("tool") == "read"
+                                    )
+                                )
+                            ):
+                                del action_results[cached_key]
                     if tool in (
                         "shell",
                         "device",
@@ -535,6 +595,8 @@ class Manager:
                     result,
                     image.copy() if image is not None else None,
                 )
+                consecutive_failures = 0
+                last_failure = None
                 history.append(
                     raw[:450]
                     + "\nResult: "
@@ -553,6 +615,21 @@ class Manager:
                     action_results[key] = (failure, None)
                 history.append(raw[:200] + "\n" + failure)
                 t.log(failure[:220])
+                consecutive_failures = (
+                    consecutive_failures + 1 if failure == last_failure else 1
+                )
+                last_failure = failure
+                if consecutive_failures >= 3:
+                    t.log("Stalled worker • repeated action failures")
+                    history.append("Worker safeguard: " + failure)
+                    raise WorkerStalled(
+                        WorkCheckpoint(
+                            history,
+                            action_results,
+                            image,
+                            step + 1,
+                        )
+                    )
         raise RuntimeError("Desktop action limit reached.")
 
     def tool(self, t, a):

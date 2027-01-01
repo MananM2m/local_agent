@@ -165,6 +165,7 @@ STAGE_INDEX = {
     "Routing": 0,
     "Delegating": 0,
     "Producing": 1,
+    "Recovering": 1,
     "Revising": 1,
     "Waiting for your input": 1,
     "Reviewing": 2,

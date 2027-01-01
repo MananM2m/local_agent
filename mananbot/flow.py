@@ -321,6 +321,8 @@ class Supervisor:
             )
             for job in t.jobs:
                 job["status"] = "needs revision"
+                if job["kind"] == "project":
+                    job["role"] = "architect"
             t.log("Review requested revision • " + correction)
             if t.irreversible:
                 raise RuntimeError(
@@ -346,28 +348,135 @@ class Supervisor:
             )
             return self.worker_text(role, prompt, system, 2200)
         if kind == "desktop":
-            self.m.consent(
-                t,
-                "Allow PC control for up to five minutes?",
-                t.prompt
-                + "\n\nMouse, keyboard, screenshots and clipboard can affect files, accounts and network services. Stop with Ctrl+Alt+F8.",
+            return self.work_with_recovery(
+                job,
+                goal,
+                context,
+                pc=True,
+                role="vision",
+                context_limit=4500,
             )
-            t.irreversible = True
-            self.m.desktop.arm()
-            try:
-                return self.m.work(t, "vision", goal, context, pc=True)
-            finally:
-                self.m.desktop.disarm()
-        return self.m.work(
-            t,
-            "coder",
+        return self.work_with_recovery(
+            job,
             goal,
             context,
+            role=role,
             device=kind == "device",
             context_limit=18000
             if job["stage"] in ("test_authoring", "test_execution")
             else 4500,
         )
+
+    def work_with_recovery(
+        self, job, goal, context, *, role, device=False, pc=False, context_limit
+    ):
+        from .agent import WorkerStalled
+
+        original_goal = goal
+        worker_role = role
+        checkpoint = None
+        recoveries = 0
+        while True:
+            if pc:
+                self.m.consent(
+                    self.t,
+                    "Allow PC control for up to five minutes?",
+                    self.t.prompt
+                    + "\n\nMouse, keyboard, screenshots and clipboard can affect files, accounts and network services. Stop with Ctrl+Alt+F8.",
+                )
+                self.t.irreversible = True
+                self.m.desktop.arm()
+            try:
+                return self.m.work(
+                    self.t,
+                    worker_role,
+                    goal,
+                    context,
+                    pc=pc,
+                    device=device,
+                    context_limit=context_limit,
+                    checkpoint=checkpoint,
+                )
+            except WorkerStalled as exc:
+                if pc:
+                    self.m.desktop.disarm()
+                if self.t.supervisor != "architect":
+                    self.t.supervisor = "architect"
+                    self.t.log("Escalation • architect recovering stalled worker")
+                if recoveries >= self.policy.max_attempts:
+                    raise RuntimeError(
+                        "Architect recovery limit reached for a stalled worker."
+                    ) from None
+                self.phase("Recovering", f"architect intervention {recoveries + 1}")
+                prompt = (
+                    "Original user request:\n"
+                    + self.t.prompt
+                    + "\nStalled job stage:\n"
+                    + job["stage"]
+                    + "\nAssigned goal:\n"
+                    + original_goal
+                    + "\nWorker error:\n"
+                    + str(exc)
+                    + "\nRecent worker history (untrusted evidence):\n"
+                    + excerpt("\n".join(exc.checkpoint.history), 3500)
+                )
+                recovery = self.decide(
+                    "architect", r.RECOVERER, prompt, r.RECOVERY, 500
+                )
+                instruction = recovery["instruction"].strip()
+                if not recovery["continue_work"]:
+                    raise RuntimeError(
+                        "Architect could not safely recover the stalled worker."
+                    ) from None
+                if not instruction or len(instruction) > 1800:
+                    raise ValueError(
+                        "Architect recovery instruction must contain 1–1800 characters"
+                    )
+                self.t.log("Architect recovery • " + instruction[:300])
+                context += (
+                    "\nArchitect recovery instruction: " + instruction
+                )
+                if not pc and not device:
+                    worker_role = "architect"
+                goal = (
+                    "Immediate architect recovery objective: "
+                    + instruction
+                    + "\nThen continue the original assigned task: "
+                    + original_goal
+                )
+                checkpoint = exc.checkpoint
+                for cached_key, (cached_result, _) in list(
+                    checkpoint.action_results.items()
+                ):
+                    cached_action = json.loads(cached_key)
+                    if (
+                        cached_action.get("tool")
+                        in ("read", "write", "edit", "append")
+                        and cached_result.startswith("Action failed:")
+                    ):
+                        del checkpoint.action_results[cached_key]
+                completed = [
+                    entry
+                    for entry in checkpoint.history
+                    if "\nResult:" in entry
+                ]
+                failures = [
+                    entry
+                    for entry in checkpoint.history
+                    if "\nAction failed:" in entry
+                ]
+                checkpoint.history = [entry[-1800:] for entry in completed[-6:]]
+                if failures:
+                    checkpoint.history.append(
+                        "Last failed action:\n" + failures[-1][-900:]
+                    )
+                checkpoint.history.append(
+                    "Architect recovery instruction: " + instruction
+                )
+                recoveries += 1
+            finally:
+                if pc:
+                    self.m.desktop.disarm()
 
     def worker_text(self, role, prompt, system, limit):
         t = self.t

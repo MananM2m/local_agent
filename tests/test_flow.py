@@ -83,6 +83,33 @@ def test_revise_and_preserve_text(session, tmp_path):
     assert all(j["status"] == "approved" for j in t.jobs)
 
 
+def test_architect_takes_over_project_revision(session, tmp_path):
+    task = run(
+        session,
+        tmp_path,
+        route("project", depth=3),
+        {
+            "criteria": "Return the corrected result",
+            "question": "",
+            "tasks": [
+                {"kind": "project", "stage": "work", "goal": "Complete the requested code"}
+            ],
+        },
+        dict(tool="finish", answer="first draft"),
+        dict(passed=False, feedback="Correct the parser edge case"),
+        dict(tool="finish", answer="corrected result"),
+        OK,
+        {"deliver": True},
+        prompt="Complete the requested code",
+    )
+
+    assert task.status == "done" and task.result.endswith("corrected result")
+    assert any(
+        role == "architect" and "Required correction: Correct the parser edge case" in prompt
+        for role, prompt, _ in session.engine.calls
+    )
+
+
 def test_text_worker_pauses_for_required_input(session, tmp_path):
     observed = []
 
@@ -122,7 +149,7 @@ def test_worker_action_limit_checkpoints_and_continues(session, tmp_path):
         max_steps=1,
     )
 
-    assert task.status == "done" and task.result == "updated"
+    assert task.status == "done" and task.result == "updated", task.result
     assert sum("Worker checkpoint saved" in event for event in task.events) == 1
     assert [role for role, _, _ in session.engine.calls] == [
         "router",
@@ -142,15 +169,87 @@ def test_stops_repeating_cached_actions_without_progress(session, tmp_path):
         {"tool": "list", "query": "missing"},
         {"tool": "list", "query": "other"},
         {"tool": "list", "query": "missing"},
+        {"continue_work": False, "instruction": ""},
         max_steps=1,
     )
 
     assert task.status == "failed"
-    assert "repeating a cached action" in task.result
+    assert "Architect could not safely recover" in task.result
     assert sum("Replayed cached result" in event for event in task.events) == 2
     assert any(
-        "Stopped worker after repeated cached actions" in event
-        for event in task.events
+        "Stalled worker • repeated cached actions" in event for event in task.events
+    )
+
+
+def test_architect_recovers_stalled_worker_from_checkpoint(
+    session, tmp_path, monkeypatch
+):
+    searches = []
+    search = workspace.search
+
+    def counted_search(*args):
+        searches.append(args[1])
+        return search(*args)
+
+    monkeypatch.setattr(workspace, "search", counted_search)
+    repeated = {"tool": "list", "query": "missing"}
+    recovery = {
+        "continue_work": True,
+        "instruction": "Use the cached search result and finish the assigned task.",
+    }
+    task = run(
+        session,
+        tmp_path,
+        route("project"),
+        repeated,
+        repeated,
+        repeated,
+        repeated,
+        recovery,
+        repeated,
+        FINISH,
+        OK,
+        {"deliver": True},
+    )
+
+    assert task.status == "done" and task.result == "updated", task.result
+    assert searches == ["missing"]
+    assert any("architect recovering stalled worker" in event for event in task.events)
+    assert any("Architect recovery •" in event for event in task.events)
+
+
+def test_architect_recovery_can_retry_failed_edit_after_read(session, tmp_path):
+    edit = {"tool": "edit", "path": "demo.py", "old": "before", "content": "after"}
+    task = run(
+        session,
+        tmp_path,
+        route("project"),
+        {"tool": "write", "path": "demo.py", "content": "before\n"},
+        edit,
+        {"tool": "edit", "path": "demo.py", "old": "before\n", "content": "after"},
+        {"tool": "edit", "path": "demo.py", "old": "not present", "content": "after"},
+        {
+            "continue_work": True,
+            "instruction": "Read demo.py to refresh its state, then retry the edit.",
+        },
+        {"tool": "read", "path": "demo.py"},
+        edit,
+        {"tool": "read", "path": "demo.py"},
+        {"tool": "edit", "path": "demo.py", "old": "after", "content": "done"},
+        FINISH,
+        OK,
+        {"deliver": True},
+        prompt="Create demo.py and change its contents from before to after",
+        auto=True,
+    )
+
+    assert task.status == "done" and task.result.endswith("updated"), task.result
+    assert (tmp_path / "demo.py").read_text() == "done\n"
+    assert any("Architect recovery •" in event for event in task.events)
+    assert any(
+        "Immediate architect recovery objective" in prompt
+        for role, prompt, _ in session.engine.calls
+        if role == "architect"
     )
 
 

@@ -85,6 +85,7 @@ PLAN = obj(
 )
 GRADE = obj(feedback=STRING, passed=BOOL)
 DELIVER = obj(deliver=BOOL)
+RECOVERY = obj(continue_work=BOOL, instruction=STRING)
 
 ROLES = """Choose kind by the deliverable:
 text = plain answer, explanation, writing or summarization in chat.
@@ -140,6 +141,20 @@ GATE = (
     + RULES
     + """
 The senior supervisor already verified the files and approved the result. Set deliver to true to relay the approved response unchanged. Use false only if it belongs to a completely different task. Do not grade again."""
+)
+RECOVERER = (
+    """RECOVER a stalled specialist. """
+    + RULES
+    + """
+Diagnose the reported no-progress behavior. Continue only when the assigned task can
+be safely resumed from its supplied checkpoint. Preserve completed work and do not
+repeat actions already recorded there. Base the instruction on the exact repeated
+action and its result; address the immediate procedural block instead of merely
+restating the assigned goal. For a file edit rejected because the latest version was
+not read, direct the worker to read that file before retrying the edit. Return one
+concise, specific instruction that helps the specialist proceed; do not broaden the
+task or claim work was completed. Set continue_work=false only when no safe corrective
+instruction is available."""
 )
 
 
